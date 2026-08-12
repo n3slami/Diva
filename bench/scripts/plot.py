@@ -32,10 +32,14 @@ matplotlib.rcParams.update(rc_fonts)
 
 logging.getLogger().setLevel(logging.INFO)
 
-RANGE_FILTERS_STYLE_KWARGS = {"diva_int": {"marker": 'v', "color": "fuchsia", "zorder": 12, "label": "Diva (Int)"},
+RANGE_FILTERS_STYLE_KWARGS = {"diva_int": {"marker": 'v', "color": "fuchsia", "zorder": 12, "label": "Diva (Int)", "linestyle": "--"},
+                              "steroids_int": {"marker": 'v', "color": "fuchsia", "zorder": 12, "label": "Diva (Int)", "linestyle": "--"},
                               "diva": {"marker": 'v', "color": "fuchsia", "zorder": 12, "label": "Diva", "linestyle": ":"},
+                              "steroids": {"marker": 'v', "color": "fuchsia", "zorder": 12, "label": "Diva", "linestyle": ":"},
+                              "diva_compressed": {"marker": 'v', "color": "fuchsia", "zorder": 12, "label": "Diva (+ Order-Preserving Entropy Encoding)", "linestyle": "-."},
                               "diva_binary_trie": {"marker": 'v', "color": "fuchsia", "zorder": 12, "label": "Diva++"},
-                              "diva_binary_trie_no_adapt": {"marker": 'v', "color": "fuchsia", "zorder": 12, "label": "Diva++ (No Adaptations)", "linestyle": "--"},
+                              "diva_binary_trie_uncompressed": {"marker": 'v', "color": "fuchsia", "zorder": 12, "label": "Diva (+ Bit-Level Full Key Differentiation)", "linestyle": "--"},
+                              "diva_binary_trie_no_adapt": {"marker": 'v', "color": "fuchsia", "zorder": 12, "label": "Diva++ (No Adaptations)", "linestyle": "-."},
                               "memento": {"marker": '4', "color": "C1", "zorder": 11, "label": "Memento"},
                               "memento_shorter_range": {"marker": '4', "color": "C1", "zorder": 11, "label": "Memento ($2^{7}$ Range)"},
                               "memento_longer_range": {"marker": '4', "color": "C1", "zorder": 11, "label": "\\textbf{Memento ($2^{10}$ Range)}", "linestyle": ":"},
@@ -45,6 +49,7 @@ RANGE_FILTERS_STYLE_KWARGS = {"diva_int": {"marker": 'v', "color": "fuchsia", "z
                               "snarf": {"marker": '^', "color": "black", "label": "SNARF"},
                               "oasis": {"marker": '+', "color": "darkkhaki", "label": "Oasis+"},
                               "surf": {"marker": 's', "color": "C2", "label": "SuRF"},
+                              "surf_compressed": {"marker": 's', "color": "C2", "label": "SuRF (+ Order-Preserving Entropy Encoding)", "linestyle": "-."},
                               "proteus": {"marker": 'X', "color": "dimgray", "label": "Proteus"},
                               "proteus_mistuned": {"marker": 'X', "color": "dimgray", "label": "Proteus (Diff. Tune)", "linestyle": ":"},
                               "rosetta": {"marker": 'd', "color": "C4", "label": "Rosetta"},
@@ -53,6 +58,7 @@ RANGE_FILTERS_STYLE_KWARGS = {"diva_int": {"marker": 'v', "color": "fuchsia", "z
                               "rencoder": {"marker": '>', "color": "C5", "label": "REncoder"}}
 RANGE_FILTERS_HATCHES = {"diva_int": '',
                          "diva": '...',
+                         "diva_binary_trie": '|||',
                          "memento": '///',
                          "memento_expandable": '///',
                          "grafite": '\\\\\\',
@@ -73,7 +79,7 @@ DATASET_NAMES = {"unif": r"$\textsc{Uniform}$",
                  "fb": r"$\textsc{FB}$",
                  "enwiki": r"$\textsc{EnWiki}$",
                  "emails": r"$\textsc{Emails}$",
-                 "quotes": r"$\textsc{Quotes}$"}
+                 "quotes": r"$\textsc{URLs}$"}
 RANGE_LENGTH_NAMES = {"point": "Point",
                       "short": "Range ($R=2^{10}$)",
                       "long": "Range ($R=2^{20}$)"}
@@ -96,7 +102,7 @@ def fix_file_contents(contents):
     return contents
 
 
-def plot_fpr(result_dir, output_dir, include_longer_range_tune=True):
+def plot_fpr(result_dir, output_dir, include_longer_range_tune=False):
     TITLE_FONT_SIZE = 9.5
     LEGEND_FONT_SIZE = 7
     YLABEL_FONT_SIZE = 9.5
@@ -108,10 +114,11 @@ def plot_fpr(result_dir, output_dir, include_longer_range_tune=True):
     YTICKS = [1, 1e-01, 1e-02, 1e-03, 1e-04, 1e-05]
 
     workloads = ["unif", "norm", "books", "osm"]
-    filters = ["diva", "diva_int", "memento", "grafite", "surf", "rosetta",
-               "proteus", "proteus_mistuned", "rencoder", "snarf", "oasis"]
+    filters = ["steroids", "steroids_int", "diva_binary_trie", "memento", "grafite",
+               "surf", "rosetta", "proteus", "proteus_mistuned", "rencoder",
+               "snarf", "oasis"]
     if include_longer_range_tune:
-        filters = ["diva", "diva_int", 
+        filters = ["diva", "diva_int", "diva_binary_trie",
                    "memento_shorter_range", "memento_longer_range",
                    "rosetta_shorter_range", "rosetta_longer_range"]
     memory_footprints = [10, 16]
@@ -134,7 +141,7 @@ def plot_fpr(result_dir, output_dir, include_longer_range_tune=True):
                         continue
                     json_string = "[" + fix_file_contents(contents[:-2]) + "]"
                     result = json.loads(json_string)
-                    if result[-1]["bpk"] - (1 if "diva" in filter else 0) < memory_footprint + 1:
+                    if result[-1]["bpk"] - (1 if "diva" in filter else 0) - (1 if "steroids" in filter else 0) < memory_footprint + 1:
                         plot_data[filter].append((2 ** range_size, result[-1]["fpr"]))
                         if i == len(memory_footprints) - 1:
                             speed_plot_data[filter].append((2 ** range_size, result[-1]["time_q"] * 1e6 / result[-1]["n_queries"]))
@@ -174,9 +181,9 @@ def plot_fpr(result_dir, output_dir, include_longer_range_tune=True):
     fig.subplots_adjust(hspace=0.1, wspace=0.1)
 
     legend_lines, legend_labels = axes[1][0].get_legend_handles_labels()
-    axes[0][1].legend(legend_lines, legend_labels, loc='upper left', bbox_to_anchor=(-1.475 if include_longer_range_tune else -1.6,
-                                                                                     1.4 if include_longer_range_tune else 1.55),
-                  fancybox=True, shadow=False, ncol=7, fontsize=LEGEND_FONT_SIZE)
+    axes[0][1].legend(legend_lines, legend_labels, loc='upper left', bbox_to_anchor=(-1.475 if include_longer_range_tune else -1.25,
+                                                                                     1.4 if include_longer_range_tune else 1.525),
+                  fancybox=True, shadow=False, ncol=7, fontsize=LEGEND_FONT_SIZE, frameon=False)
     fig.savefig(output_dir / ("fpr_memento_rosetta_longer_range.pdf" if include_longer_range_tune else "fpr.pdf"),
                 bbox_inches='tight', pad_inches=0.01)
 
@@ -193,7 +200,8 @@ def plot_fpr_string(result_dir, output_dir):
     DIVA_LOAD_FACTOR = 0.95
 
     workloads = ["norm", "enwiki", "emails", "quotes"]
-    filters = ["diva_binary_trie", "diva", "surf"]
+    filters = ["diva_binary_trie", "diva", "surf",
+               "diva_binary_trie_uncompressed", "diva_uncompressed", "surf_uncompressed"]
     memory_footprints = [12, 14, 16, 18, 20, 22]
     workload_subdir = Path("fpr_bench")
 
@@ -204,23 +212,35 @@ def plot_fpr_string(result_dir, output_dir):
         plot_data = {filter: [] for filter in filters}
         for memory_footprint in memory_footprints:
             for filter in filters:
-                file_path = result_dir / workload_subdir / Path(f"{filter}_{memory_footprint}_{workload}_string.json")
-                if not file_path.is_file():
-                    continue
-                with open(file_path, 'r') as result_file:
-                    contents = result_file.read()
-                    if len(contents) == 0:
+                for compression_suffix in ["", "_uncompressed"]:
+                    file_path = result_dir / workload_subdir / Path(f"{filter}_{memory_footprint}_{workload}_string{compression_suffix}.json")
+                    if not file_path.is_file():
                         continue
-                    json_string = "[" + fix_file_contents(contents[:-2]) + "]"
-                    result = json.loads(json_string)
-                    result[-1]["bpk"] -= (1 + result[-1]["bpk"] * (1 - DIVA_LOAD_FACTOR)) if "diva" in filter else 0
-                    if workload != "norm":
-                        result[-1]["bpk"] -= 1 if filter == "diva_binary_trie" else 0
-                    plot_data[filter].append((result[-1]["bpk"], result[-1]["fpr"]))
-                    speed_plot_data[filter].append((result[-1]["bpk"], result[-1]["time_q"] * 1e6 / result[-1]["n_queries"]))
+                    with open(file_path, 'r') as result_file:
+                        contents = result_file.read()
+                        if len(contents) == 0:
+                            continue
+                        json_string = "[" + fix_file_contents(contents[:-2]) + "]"
+                        result = json.loads(json_string)
+                        result[-1]["bpk"] -= (1 + result[-1]["bpk"] * (1 - DIVA_LOAD_FACTOR)) if "diva" in filter else 0
+                        if workload != "norm":
+                            result[-1]["bpk"] -= 1 if filter == "diva_binary_trie" else 0
+                        plot_data[filter + compression_suffix].append((result[-1]["bpk"], result[-1]["fpr"]))
+                        speed_plot_data[filter + compression_suffix].append((result[-1]["bpk"], result[-1]["time_q"] * 1e6 / result[-1]["n_queries"]))
         for filter in filters:
-            axes[0][i].plot(*zip(*plot_data[filter]), **RANGE_FILTERS_STYLE_KWARGS[filter], **LINES_STYLE)
-            axes[1][i].plot(*zip(*speed_plot_data[filter]), **RANGE_FILTERS_STYLE_KWARGS[filter], **LINES_STYLE)
+            filter_style_name = filter
+            if "diva_binary_trie" not in filter:
+                if workload == "norm":
+                    filter_style_name = "diva_compressed" if "diva" in filter else "surf"
+                elif "diva" in filter:
+                    filter_style_name = "diva_compressed" if filter == "diva" else "diva"
+                elif "surf" in filter:
+                    filter_style_name = "surf_compressed" if filter == "surf" else "surf"
+            axes[0][i].plot(*zip(*plot_data[filter]), **RANGE_FILTERS_STYLE_KWARGS[filter_style_name], **LINES_STYLE)
+            axes[1][i].plot(*zip(*speed_plot_data[filter]), **RANGE_FILTERS_STYLE_KWARGS[filter_style_name], **LINES_STYLE)
+            if workload == "norm" and "diva" in filter:
+                axes[0][i].plot(*zip(*plot_data[filter]), **RANGE_FILTERS_STYLE_KWARGS["diva"], **LINES_STYLE)
+                axes[1][i].plot(*zip(*speed_plot_data[filter]), **RANGE_FILTERS_STYLE_KWARGS["diva"], **LINES_STYLE)
     
     for i, workload in enumerate(workloads):
         axes[0][i].set_title(DATASET_NAMES[workload], fontsize=TITLE_FONT_SIZE)
@@ -237,25 +257,24 @@ def plot_fpr_string(result_dir, output_dir):
         if i == 0:
             axes[0][i].set_yscale("log")
             axes[0][i].yaxis.set_minor_locator(matplotlib.ticker.LogLocator(numticks=10, subs='auto'))
-            axes[0][i].set_ylim(top=1.9)
             axes[0][i].set_yticks(YTICKS)
-        elif i <= 2:
-            axes[0][i].set_ylim(bottom=0.0, top=0.3)
-            axes[0][i].set_yticks([0.0, 0.1, 0.2, 0.3])
-            axes[0][i].yaxis.set_minor_locator(matplotlib.ticker.MultipleLocator(0.02))
         else:
-            axes[0][i].set_ylim(bottom=0.0, top=0.6)
-            axes[0][i].set_yticks([0.0, 0.2, 0.4, 0.6])
+            axes[0][i].set_ylim(bottom=0.0, top=1.0)
+            axes[0][i].set_yticks([0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
             axes[0][i].yaxis.set_minor_locator(matplotlib.ticker.MultipleLocator(0.05))
             axes[0][i].set_ylim(bottom=0.0)
         #axes[1][i].set_yscale("log")
-        axes[1][i].set_ylim(bottom=0, top=2500)
+        axes[1][i].set_ylim(bottom=0, top=4000)
         axes[1][i].yaxis.set_minor_locator(matplotlib.ticker.MultipleLocator(200))
     fig.subplots_adjust(wspace=0.3, hspace=0.15)
 
     legend_lines, legend_labels = axes[0][1].get_legend_handles_labels()
-    axes[0][1].legend(legend_lines, legend_labels, loc='upper left', bbox_to_anchor=(0.15, 1.475),
-                      fancybox=True, shadow=False, ncol=5, fontsize=LEGEND_FONT_SIZE)
+    legend_lines[4], legend_lines[2] = legend_lines[2], legend_lines[4]
+    legend_labels[4], legend_labels[2] = legend_labels[2], legend_labels[4]
+    legend_lines[4], legend_lines[5] = legend_lines[5], legend_lines[4]
+    legend_labels[4], legend_labels[5] = legend_labels[5], legend_labels[4]
+    axes[0][1].legend(legend_lines, legend_labels, loc='upper left', bbox_to_anchor=(-1.585, 1.575),
+                      fancybox=True, shadow=False, ncol=3, fontsize=LEGEND_FONT_SIZE, frameon=False)
     fig.savefig(output_dir / "fpr_string.pdf", bbox_inches='tight', pad_inches=0.01)
 
 
@@ -271,8 +290,9 @@ def plot_fpr_memory(result_dir, output_dir):
     YTICKS = [1, 1e-01, 1e-02, 1e-03, 1e-04, 1e-05]
 
     workloads = ["unif", "osm"]
-    filters = ["diva", "diva_int", "memento", "grafite", "surf", "rosetta",
-               "proteus", "proteus_mistuned", "rencoder", "snarf", "oasis"]
+    filters = ["diva", "diva_int", "diva_binary_trie", "memento", "grafite",
+               "surf", "rosetta", "proteus", "proteus_mistuned", "rencoder",
+               "snarf", "oasis"]
     memory_footprints = [8, 10, 12, 14, 16, 18]
     RANGE_SIZE = 8
     workload_subdir = Path("fpr_bench")
@@ -313,8 +333,8 @@ def plot_fpr_memory(result_dir, output_dir):
     fig.subplots_adjust(hspace=0.1, wspace=0.1)
 
     legend_lines, legend_labels = axes[0].get_legend_handles_labels()
-    axes[0].legend(legend_lines, legend_labels, loc='upper left', bbox_to_anchor=(2.15, 1.25),
-                   fancybox=True, shadow=False, ncol=1, fontsize=LEGEND_FONT_SIZE)
+    axes[0].legend(legend_lines, legend_labels, loc='upper left', bbox_to_anchor=(2.15, 1.3),
+                   fancybox=True, shadow=False, ncol=1, fontsize=LEGEND_FONT_SIZE, frameon=False)
     fig.savefig(output_dir / "fpr_memory.pdf", bbox_inches='tight', pad_inches=0.01)
 
 
@@ -330,15 +350,15 @@ def plot_true(result_dir, output_dir):
     YTICKS = [1e6, 1e5, 1e4, 1e3, 1e2]
 
     WORKLOAD = "unif"
-    filters = ["diva", "diva_int", "memento", "grafite", "surf", "rosetta",
-               "proteus", "rencoder", "snarf", "oasis"]
+    filters = ["steroids", "steroids_int", "diva_binary_trie", "memento", "grafite",
+               "surf", "rosetta", "proteus", "rencoder", "snarf", "oasis"]
     workload_subdir = Path("true_bench")
 
     fig, axes = plt.subplots(nrows=1, ncols=2, sharey='row', figsize=(WIDTH, HEIGHT))
     memory_footprints = [10, 12, 14, 16, 18, 20]
     plot_data_memory = {filter: [] for filter in filters}
     for filter, memory_footprint in itertools.product(filters, memory_footprints):
-        file_path = result_dir / workload_subdir / Path(f"{filter}_{memory_footprint}_{WORKLOAD}.json")
+        file_path = result_dir / workload_subdir / (Path(f"{filter}_{memory_footprint}_{WORKLOAD}.json") if filter == "diva_binary_trie" else Path(f"{filter}_{memory_footprint}_{WORKLOAD}_short.json"))
         if not file_path.is_file():
             continue
         with open(file_path, 'r') as result_file:
@@ -347,7 +367,7 @@ def plot_true(result_dir, output_dir):
                 continue
             json_string = "[" + fix_file_contents(contents[:-2]) + "]"
             result = json.loads(json_string)
-            plot_data_memory[filter].append((result[-1]["bpk"] - (1 if "diva" in filter else 0),
+            plot_data_memory[filter].append((result[-1]["bpk"] - (1 if "diva" in filter else 0) - (1 if "steroids" in filter else 0),
                                       result[-1]["time_q"] * 1e6 / result[-1]["n_queries"]))
 
     range_sizes = [0, 4, 8, 12, 16, 20, 24]
@@ -379,17 +399,15 @@ def plot_true(result_dir, output_dir):
 
     for ax in axes.flatten():
         ax.set_yscale('log')
-        ax.xaxis.set_minor_locator(matplotlib.ticker.MultipleLocator(1))
         ax.yaxis.set_minor_locator(matplotlib.ticker.LogLocator(numticks=10, subs='auto'))
         ax.set_yticks(YTICKS)
     axes[1].set_xscale("log")
-    axes[1].minorticks_off()
     axes[1].set_xticks(XTICKS, XTICK_LABELS, fontsize=XTICK_FONT_SIZE)
     fig.subplots_adjust(wspace=0.1)
 
     legend_lines, legend_labels = axes[0].get_legend_handles_labels()
     axes[1].legend(legend_lines, legend_labels, loc='upper left', bbox_to_anchor=(1.025, 1.25),
-                   fancybox=True, shadow=False, ncol=1, fontsize=LEGEND_FONT_SIZE)
+                   fancybox=True, shadow=False, ncol=1, fontsize=LEGEND_FONT_SIZE, frameon=False)
     fig.savefig(output_dir / "true.pdf", bbox_inches='tight', pad_inches=0.01)
 
 
@@ -399,17 +417,22 @@ def plot_construction(result_dir, output_dir):
     XLABEL_FONT_SIZE = 10.5
     WIDTH = 4 * 21 / 30
     HEIGHT = 3 * 21 / 30
-    TICKW = 1.1
     BARW = 0.1
+    GROUP_GAP = 0.4
     ALPHA = 0.7
     ALPHA_MODELING = 0.25
     PATTERN_DENSITY = 2
     matplotlib.rcParams["hatch.linewidth"] = 0.3
 
-    filters = ["diva", "diva_int", "memento", "grafite", "surf", "rosetta",
-               "proteus", "rencoder", "snarf", "oasis"]
-    log_number_of_keys = [6, 7, 8, 9]
+    filters = ["diva", "diva_int", "diva_binary_trie", "memento", "grafite",
+               "surf", "rosetta", "proteus", "rencoder", "snarf", "oasis"]
+    log_number_of_keys = [5, 6, 7, 8]
     workload_subdir = Path("construction_bench")
+
+    # Width of one block of bars, plus a gap so adjacent blocks are separated.
+    TICKW = len(filters) * BARW + GROUP_GAP
+    # Offset from a block's left edge to its center, used to place the x-ticks.
+    BLOCK_CENTER = (len(filters) - 1) * BARW / 2
 
     fig, ax = plt.subplots(figsize=(WIDTH, HEIGHT))
     ax.set_ylim(bottom=0, top=600)
@@ -435,18 +458,18 @@ def plot_construction(result_dir, output_dir):
                            alpha=ALPHA_MODELING)
 
     ax.set_ylabel("Construction Time [ns/key]", fontsize=YLABEL_FONT_SIZE)
-    ax.set_xticks([i + 4.5 * BARW for i in range(len(log_number_of_keys))], [f"$10^{logn}$" for logn in log_number_of_keys])
+    ax.set_xticks([TICKW * i + BLOCK_CENTER for i in range(len(log_number_of_keys))], [f"$10^{logn}$" for logn in log_number_of_keys])
     ax.set_xlabel('Number of Keys', fontsize=XLABEL_FONT_SIZE)
     ax.yaxis.set_minor_locator(matplotlib.ticker.MultipleLocator(100))
 
-    ax.text(0.48, 565, "700.0", fontsize=0.7*XLABEL_FONT_SIZE)
-    ax.text(1.575, 565, "2234.0", fontsize=0.7*XLABEL_FONT_SIZE)
+    ax.text(TICKW * 0 + 0.58, 565, "700.0", fontsize=0.7*XLABEL_FONT_SIZE)
+    ax.text(TICKW * 1 + 0.575, 565, "2234.0", fontsize=0.7*XLABEL_FONT_SIZE)
 
     legend_handles = [mpatches.Patch(facecolor=RANGE_FILTERS_STYLE_KWARGS[filter]["color"], alpha=ALPHA,
                                      hatch=RANGE_FILTERS_HATCHES[filter] * 2 * PATTERN_DENSITY,
                                      label=RANGE_FILTERS_STYLE_KWARGS[filter]["label"]) for filter in filters]
-    ax.legend(handles=legend_handles, loc="center left", bbox_to_anchor=(1, 0.5),
-              fancybox=True, shadow=False, ncol=1, fontsize=LEGEND_FONT_SIZE)
+    ax.legend(handles=legend_handles, loc="center left", bbox_to_anchor=(1, 0.491),
+              fancybox=True, shadow=False, ncol=1, fontsize=LEGEND_FONT_SIZE, frameon=False)
 
     fig.savefig(output_dir / "construction.pdf", bbox_inches='tight', pad_inches=0.01)
 
@@ -466,7 +489,8 @@ def plot_expansion(result_dir, output_dir):
     YTICKS = [1, 1e-01, 1e-02, 1e-03]
     YTICKS_MEMORY = [15, 20, 25, 30, 35, 40]
 
-    filters = ["diva", "diva_int", "memento_expandable", "rosetta", "rencoder", "snarf"]
+    filters = ["diva", "diva_int", "diva_binary_trie", "memento_expandable",
+               "rosetta", "rencoder", "snarf"]
     range_sizes = ["short", "long"]
     workload_subdir = Path("expansion_bench")
     WORKLOAD = "books"
@@ -531,10 +555,10 @@ def plot_expansion(result_dir, output_dir):
     axes[1][0].set_ylim(bottom=13, top=40)
     axes[1][0].set_yticks(YTICKS_MEMORY)
 
-    axes[0][0].text(0.25, 1.0 * YTICKS[-1], RANGE_LENGTH_TAGS[range_sizes[0]], fontsize=XLABEL_FONT_SIZE)
+    axes[0][0].text(0.24, 3.4e-1 * YTICKS[-1], RANGE_LENGTH_TAGS[range_sizes[0]], fontsize=XLABEL_FONT_SIZE)
     axes[0][0].set_ylabel("FPR", fontsize=YLABEL_FONT_SIZE)
 
-    axes[0][1].text(0.25, 1.0 * YTICKS[-1], RANGE_LENGTH_TAGS[range_sizes[1]], fontsize=XLABEL_FONT_SIZE)
+    axes[0][1].text(0.24, 3.4e-1 * YTICKS[-1], RANGE_LENGTH_TAGS[range_sizes[1]], fontsize=XLABEL_FONT_SIZE)
     axes[0][1].set_yticklabels([])
 
     axes[1][0].set_ylabel("Space [BPK]", fontsize=YLABEL_FONT_SIZE)
@@ -543,8 +567,10 @@ def plot_expansion(result_dir, output_dir):
     axes[1][1].set_ylabel("Insert Latency [ns/op]", fontsize=YLABEL_FONT_SIZE)
 
     legend_lines, legend_labels = axes[1][1].get_legend_handles_labels()
-    axes[0][1].legend(legend_lines, legend_labels, loc="upper left", bbox_to_anchor=(-1.075,1.35),
-                      fancybox=True, shadow=False, ncol=(len(filters) + 1) // 2, fontsize=LEGEND_FONT_SIZE)
+    axes[0][1].legend(legend_lines, legend_labels, loc="upper left",
+                      bbox_to_anchor=(-1.42,1.35), fancybox=True,
+                      shadow=False, ncol=(len(filters) + 1) // 2,
+                      fontsize=LEGEND_FONT_SIZE, frameon=False)
     fig.subplots_adjust(hspace=0.15, wspace=0.1)
     fig.savefig(output_dir / "expansion.pdf", bbox_inches='tight', pad_inches=0.01)
 
@@ -556,7 +582,7 @@ def plot_delete(result_dir, output_dir):
     WIDTH = 1.8
     HEIGHT = 1.7
 
-    filters = ["diva", "diva_int", "memento", "snarf"]
+    filters = ["diva", "diva_int", "diva_binary_trie", "memento", "snarf"]
     range_sizes = ["short", "long"]
     memory_footprints = [10, 12, 14, 16, 18, 20]
     workload_subdir = Path("delete_bench")
@@ -608,7 +634,7 @@ def plot_wiredtiger(result_dir, output_dir):
     XTICKS = [2 ** (i - N_EXPANSIONS) for i in range(N_EXPANSIONS + 1)]
     XTICK_LABELS = ["$\\frac{1}{" + str(2 ** (N_EXPANSIONS - i)) + "}$" for i in range(N_EXPANSIONS)] + ["$1$"]
 
-    filters = ["diva", "diva_int", "memento_expandable", "base"]
+    filters = ["diva", "diva_int", "diva_binary_trie", "memento_expandable", "base"]
     RANGE_SIZE = "short"
     MEMORY_FOOTPRINT = 16
     workload_subdir = Path("wiredtiger_bench")
@@ -657,7 +683,7 @@ def plot_delete_wiredtiger(result_dir, output_dir):
     XTICKS = [2 ** (i - N_EXPANSIONS) for i in range(N_EXPANSIONS + 1)]
     XTICK_LABELS = ["$\\frac{1}{" + str(2 ** (N_EXPANSIONS - i)) + "}$" for i in range(N_EXPANSIONS)] + ["$1$"]
 
-    filters = ["diva", "diva_int", "memento_expandable", "snarf"]
+    filters = ["diva", "diva_int", "diva_binary_trie", "memento_expandable", "snarf"]
     RANGE_SIZE = "short"
     MEMORY_FOOTPRINT = 16
     workload_subdir = Path("delete_bench")
@@ -681,12 +707,12 @@ def plot_delete_wiredtiger(result_dir, output_dir):
     for filter in filters:
         axes[0].plot(*zip(*delete_data[filter]), **RANGE_FILTERS_STYLE_KWARGS[filter], **LINES_STYLE)
 
-    filters = ["diva", "diva_int", "memento_expandable", "base"]
+    filters = ["steroids", "steroids_int", "diva_binary_trie", "memento_expandable", "base"]
     workload_subdir = Path("wiredtiger_bench")
 
     wiredtiger_data = {filter: [] for filter in filters}
     for filter in filters:
-        file_path = result_dir / workload_subdir / Path(f"{filter}_{MEMORY_FOOTPRINT - (1 if "diva" in filter else 0)}_unif_{RANGE_SIZE}.json")
+        file_path = result_dir / workload_subdir / Path(f"{filter}_{MEMORY_FOOTPRINT - (1 if "diva" in filter else 0) - (1 if "steroids" in filter else 0)}_unif_{RANGE_SIZE}.json")
         if not file_path.is_file():
             continue
         with open(file_path, 'r') as result_file:
@@ -716,8 +742,8 @@ def plot_delete_wiredtiger(result_dir, output_dir):
     legend_lines, legend_labels = axes[1].get_legend_handles_labels()
     legend_lines.insert(3, axes[0].get_legend_handles_labels()[0][-1])
     legend_labels.insert(3, axes[0].get_legend_handles_labels()[1][-1])
-    axes[1].legend(legend_lines, legend_labels, loc="upper left", bbox_to_anchor=(-1.025,1.35),
-                   fancybox=True, shadow=False, ncol=3, fontsize=LEGEND_FONT_SIZE)
+    axes[1].legend(legend_lines, legend_labels, loc="upper left", bbox_to_anchor=(-1.09,1.35),
+                   fancybox=True, shadow=False, ncol=3, fontsize=LEGEND_FONT_SIZE, frameon=False)
     fig.subplots_adjust(hspace=0.1, wspace=0.1)
     fig.savefig(output_dir / "delete_wiredtiger.pdf", bbox_inches='tight', pad_inches=0.01)
 
@@ -727,18 +753,17 @@ def plot_concurrency(result_dir, output_dir):
     TITLE_FONT_SIZE = 9.5
     YLABEL_FONT_SIZE = 9.5
     XLABEL_FONT_SIZE = 9.5
-    NUM_THREAD_LABEL_FONT_SIZE = 8
-    WIDTH = 1.85
+    WIDTH = 3.35
     HEIGHT = 1.55
     XTICK_FONT_SIZE = 9
 
-    filters = ["diva_int", "diva"]
+    filters = ["diva_int", "diva", "diva_binary_trie"]
     datasets = ["books", "books_query"]
     MEMORY_FOOTPRINT = 16
     num_threads = [1, 2, 4, 8]
     workload_subdir = Path("concurrency_bench")
 
-    fig, ax = plt.subplots(nrows=1, ncols=1, figsize=(WIDTH, HEIGHT))
+    fig, axes = plt.subplots(nrows=1, ncols=2, sharey=True, figsize=(WIDTH, HEIGHT))
 
     insert_throughput_data = {filter: [] for filter in filters}
     mixed_throughput_data = {filter: [] for filter in filters}
@@ -760,32 +785,30 @@ def plot_concurrency(result_dir, output_dir):
             else:
                 insert_throughput_data[filter].append(new_entry)
     for filter in filters:
-        ax.plot(*zip(*insert_throughput_data[filter]), **RANGE_FILTERS_STYLE_KWARGS[filter], **LINES_STYLE)
-        RANGE_FILTER_STYLE_KWARGS = deepcopy(RANGE_FILTERS_STYLE_KWARGS[filter])
-        RANGE_FILTER_STYLE_KWARGS["marker"] = "^"
-        ax.plot(*zip(*mixed_throughput_data[filter]), **RANGE_FILTER_STYLE_KWARGS, **LINES_STYLE)
+        axes[0].plot(*zip(*insert_throughput_data[filter]), **RANGE_FILTERS_STYLE_KWARGS[filter], **LINES_STYLE)
+        axes[1].plot(*zip(*mixed_throughput_data[filter]), **RANGE_FILTERS_STYLE_KWARGS[filter], **LINES_STYLE)
 
-    # Workload labels
-    ax.text(5.1, 2.4, "Inserts", fontsize=NUM_THREAD_LABEL_FONT_SIZE);
-    ax.text(1.85, 5.2, "Inserts + Queries", fontsize=NUM_THREAD_LABEL_FONT_SIZE);
+    axes[0].set_title("Inserts", fontsize=TITLE_FONT_SIZE)
+    axes[1].set_title("Inserts + Queries", fontsize=TITLE_FONT_SIZE)
 
-    ax.set_xscale("log")
-    ax.minorticks_off()
-    ax.set_xticks(num_threads, [str(num_thread) for num_thread in num_threads], fontsize=XTICK_FONT_SIZE)
-    ax.set_xlabel("Number of Threads", fontsize=XLABEL_FONT_SIZE)
-    ax.yaxis.set_minor_locator(matplotlib.ticker.MultipleLocator(0.5))
-    ax.set_ylabel("Throughput [Mop/s]", fontsize=YLABEL_FONT_SIZE)
-    ax.set_ylim(bottom=-0.1, top=6)
+    for ax in axes:
+        ax.set_xscale("log")
+        ax.minorticks_off()
+        ax.set_xticks(num_threads, [str(num_thread) for num_thread in num_threads], fontsize=XTICK_FONT_SIZE)
+        ax.set_xlabel("Number of Threads", fontsize=XLABEL_FONT_SIZE)
+        ax.yaxis.set_minor_locator(matplotlib.ticker.MultipleLocator(0.5))
+        ax.set_ylim(bottom=-0.1, top=6)
+    axes[0].set_ylabel("Throughput [Mop/s]", fontsize=YLABEL_FONT_SIZE)
 
     # Create proxies: same color and linestyle, but NO marker
     legend_proxies = []
     for filter in filters:
-        RANGE_FILTER_STYLE_KWARGS = RANGE_FILTERS_STYLE_KWARGS[filter]
+        RANGE_FILTER_STYLE_KWARGS = deepcopy(RANGE_FILTERS_STYLE_KWARGS[filter])
         RANGE_FILTER_STYLE_KWARGS["marker"] = ""
         RANGE_FILTER_STYLE_KWARGS["linewidth"] = 0.8
         legend_proxies.append(mlines.Line2D([], [], **RANGE_FILTER_STYLE_KWARGS))
-    ax.legend(handles=legend_proxies, loc="upper left", bbox_to_anchor=(1.0, 0.7),
-              fancybox=True, shadow=False, ncol=1, fontsize=LEGEND_FONT_SIZE)
+    axes[1].legend(handles=legend_proxies, loc="upper left", bbox_to_anchor=(-1.125, 1.35),
+                   fancybox=True, shadow=False, ncol=3, fontsize=LEGEND_FONT_SIZE, frameon=False)
     fig.subplots_adjust(hspace=0.1, wspace=0.1)
     fig.savefig(output_dir / "concurrency.pdf", bbox_inches='tight', pad_inches=0.01)
 
@@ -801,7 +824,7 @@ def plot_adapt(result_dir, output_dir):
     DIVA_LOAD_FACTOR = 0.95
 
     workloads = ["enwiki", "emails", "quotes"]
-    filters = ["diva_binary_trie", "diva_binary_trie_no_adapt", "diva", "surf"]
+    filters = ["diva_binary_trie", "diva_binary_trie_no_adapt", "surf"]
     memory_footprints = [12, 14, 16, 18, 20, 22]
     workload_subdir = Path("adapt_bench")
 
@@ -828,8 +851,9 @@ def plot_adapt(result_dir, output_dir):
                     plot_data[filter].append((result[-1]["bpk"], result[-1]["fpr"]))
                     speed_plot_data[filter].append((result[-1]["bpk"], result[-1]["time_q"] * 1e6 / result[-1]["n_queries"]))
         for filter in filters:
-            axes[0][i].plot(*zip(*plot_data[filter]), **RANGE_FILTERS_STYLE_KWARGS[filter], **LINES_STYLE)
-            axes[1][i].plot(*zip(*speed_plot_data[filter]), **RANGE_FILTERS_STYLE_KWARGS[filter], **LINES_STYLE)
+            filter_style_name = "surf_compressed" if filter == "surf" else filter
+            axes[0][i].plot(*zip(*plot_data[filter]), **RANGE_FILTERS_STYLE_KWARGS[filter_style_name], **LINES_STYLE)
+            axes[1][i].plot(*zip(*speed_plot_data[filter]), **RANGE_FILTERS_STYLE_KWARGS[filter_style_name], **LINES_STYLE)
     
     for i, workload in enumerate(workloads):
         axes[0][i].set_title(DATASET_NAMES[workload], fontsize=TITLE_FONT_SIZE)
@@ -848,13 +872,13 @@ def plot_adapt(result_dir, output_dir):
         axes[0][i].set_ylim(top=1.9)
         axes[0][i].set_yticks(YTICKS)
         axes[0][i].set_ylim(bottom=1e-3, top=1)
-        axes[1][i].set_ylim(bottom=0.0, top=2500 if i <= 1 else 7000)
-        axes[1][i].yaxis.set_minor_locator(matplotlib.ticker.MultipleLocator(200 if i <= 1 else 500))
+        axes[1][i].set_ylim(bottom=0.0, top=2500)
+        axes[1][i].yaxis.set_minor_locator(matplotlib.ticker.MultipleLocator(200))
     fig.subplots_adjust(wspace=0.3, hspace=0.1)
 
     legend_lines, legend_labels = axes[0][1].get_legend_handles_labels()
-    axes[0][1].legend(legend_lines, legend_labels, loc='upper left', bbox_to_anchor=(-1.1, 1.475),
-                      fancybox=True, shadow=False, ncol=5, fontsize=LEGEND_FONT_SIZE)
+    axes[0][1].legend(legend_lines, legend_labels, loc='upper left', bbox_to_anchor=(-1.45, 1.475),
+                      fancybox=True, shadow=False, ncol=5, fontsize=LEGEND_FONT_SIZE, frameon=False)
     fig.savefig(output_dir / "adapt.pdf", bbox_inches='tight', pad_inches=0.01)
 
 
