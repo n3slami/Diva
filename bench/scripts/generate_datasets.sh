@@ -40,39 +40,6 @@ if [ ! -f "$WORKLOAD_GEN_PATH" ]; then
 fi
 
 OUT_PATH=$(realpath ./workloads)
-generate_corr_bench() {
-    short=1024
-    long=1048576
-    i=0
-    x=0.0
-    while [ $i -le 5 ]
-    do
-        if ! test -f unif_0_${i}; then
-            echo "    [++] generating unif_0_${i}"
-            $WORKLOAD_GEN_PATH -t correlated --min-range-size 1 --max-range-size 1 --corr-degree ${x} -o unif_0_${i}
-        else 
-            echo "    [--] unif_0_${i} already generated"
-        fi
-
-        if ! test -f unif_10_${i}; then
-            echo "    [++] generating unif_10_${i}"
-            $WORKLOAD_GEN_PATH -t correlated --max-range-size $short --corr-degree ${x} -o unif_10_${i}
-        else 
-            echo "    [--] unif_10_${i} already generated"
-        fi
-
-        if ! test -f unif_20_${i}; then
-            echo "    [++] generating unif_20_${i}"
-            $WORKLOAD_GEN_PATH -t correlated --max-range-size $long  --corr-degree ${x} -o unif_20_${i}
-        else 
-            echo "    [--] unif_20_${i} already generated"
-        fi
-
-        x=$(echo $x + 0.1 | bc)
-        i=$(($i + 1))
-    done
-}
-
 generate_fpr_bench() {
     i=0
     norm_mu=$(echo 2 ^ 63 | bc)
@@ -112,6 +79,14 @@ generate_fpr_bench() {
         i=$(($i + 4))
     done
 
+    if ! test -f osm_10; then
+        echo "    [++] generating osm_10"
+        $WORKLOAD_GEN_PATH -t standard-int --kdist real $REAL_DATASETS_PATH/osm_cellids_200M_uint64 --qdist real --max-range-size 1024 -o osm_10
+    else 
+        echo "    [--] osm_10 already generated"
+    fi
+
+
     if ! test -f norm_string; then
         echo "    [++] generating norm_string"
         $WORKLOAD_GEN_PATH -t standard-string --kdist norm $norm_mu $norm_std $norm_byte --max-range-size 1024 -o norm_string
@@ -121,14 +96,14 @@ generate_fpr_bench() {
 
     if ! test -f enwiki_string; then
         echo "    [++] generating enwiki_string"
-        $WORKLOAD_GEN_PATH -t standard-string --kdist real $REAL_DATASETS_PATH/enwiki.txt -o enwiki_string -q 500000
+        $WORKLOAD_GEN_PATH -t standard-string --kdist real $REAL_DATASETS_PATH/enwiki.txt -o enwiki_string -q 100000
     else 
         echo "    [--] enwiki_string already generated"
     fi
 
     if ! test -f emails_string; then
         echo "    [++] generating emails_string"
-        $WORKLOAD_GEN_PATH -t standard-string --kdist real $REAL_DATASETS_PATH/emails.txt -o emails_string -q 500000
+        $WORKLOAD_GEN_PATH -t standard-string --kdist real $REAL_DATASETS_PATH/emails.txt -o emails_string -q 10000
     else 
         echo "    [--] emails_string already generated"
     fi
@@ -136,8 +111,29 @@ generate_fpr_bench() {
     if ! test -f quotes_string; then
         echo "    [++] generating quotes_string"
         $WORKLOAD_GEN_PATH -t standard-string --kdist real $REAL_DATASETS_PATH/quotes.txt -o quotes_string -q 500000
-    else 
+    else
         echo "    [--] quotes_string already generated"
+    fi
+
+    if ! test -f enwiki_string_uncompressed; then
+        echo "    [++] generating enwiki_string_uncompressed"
+        $WORKLOAD_GEN_PATH -t standard-string --kdist real $REAL_DATASETS_PATH/enwiki.txt -C false -o enwiki_string_uncompressed -q 100000
+    else
+        echo "    [--] enwiki_string_uncompressed already generated"
+    fi
+
+    if ! test -f emails_string_uncompressed; then
+        echo "    [++] generating emails_string_uncompressed"
+        $WORKLOAD_GEN_PATH -t standard-string --kdist real $REAL_DATASETS_PATH/emails.txt -C false -o emails_string_uncompressed -q 10000
+    else
+        echo "    [--] emails_string_uncompressed already generated"
+    fi
+
+    if ! test -f quotes_string_uncompressed; then
+        echo "    [++] generating quotes_string_uncompressed"
+        $WORKLOAD_GEN_PATH -t standard-string --kdist real $REAL_DATASETS_PATH/quotes.txt -C false -o quotes_string_uncompressed -q 500000
+    else
+        echo "    [--] quotes_string_uncompressed already generated"
     fi
 }
 
@@ -168,46 +164,18 @@ generate_expansion_bench() {
     norm_std=$(echo 2 ^ 50 | bc)
     n_expansions=6
 
-    if ! test -f unif_short; then
-        echo "    [++] generating unif_short"
-        $WORKLOAD_GEN_PATH -t expansion -e $n_expansions --max-range-size $short -o unif_short
-    else 
-        echo "    [--] unif_short already generated"
-    fi
-
-    if ! test -f unif_long; then
-        echo "    [++] generating unif_long"
-        $WORKLOAD_GEN_PATH -t expansion -e $n_expansions --max-range-size $long -o unif_long
-    else 
-        echo "    [--] unif_long already generated"
-    fi
-
     if ! test -f books_short; then
         echo "    [++] generating books_short"
-        $WORKLOAD_GEN_PATH -t expansion --kdist real $REAL_DATASETS_PATH/books_200M_uint64  --qdist real -e $n_expansions --max-range-size $short -o books_short
+        $WORKLOAD_GEN_PATH -t expansion --kdist real $REAL_DATASETS_PATH/books_200M_uint64 --qdist corr -e $n_expansions --max-range-size $short -o books_short
     else 
         echo "    [--] books_short already generated"
     fi
 
     if ! test -f books_long; then
         echo "    [++] generating books_long"
-        $WORKLOAD_GEN_PATH -t expansion --kdist real $REAL_DATASETS_PATH/books_200M_uint64  --qdist real -e $n_expansions --max-range-size $long -o books_long
+        $WORKLOAD_GEN_PATH -t expansion --kdist real $REAL_DATASETS_PATH/books_200M_uint64 --qdist corr -e $n_expansions --max-range-size $long -o books_long
     else 
         echo "    [--] books_long already generated"
-    fi
-
-    if ! test -f osm_short; then
-        echo "    [++] generating osm_short"
-        $WORKLOAD_GEN_PATH -t expansion --kdist real $REAL_DATASETS_PATH/osm_cellids_200M_uint64 --qdist real -e $n_expansions --max-range-size $short -o osm_short
-    else 
-        echo "    [--] osm_short already generated"
-    fi
-
-    if ! test -f osm_long; then
-        echo "    [++] generating osm_long"
-        $WORKLOAD_GEN_PATH -t expansion --kdist real $REAL_DATASETS_PATH/osm_cellids_200M_uint64 --qdist real -e $n_expansions --max-range-size $long -o osm_long
-    else 
-        echo "    [--] osm_long already generated"
     fi
 }
 
@@ -229,7 +197,7 @@ generate_delete_bench() {
 generate_construction_bench() {
     i=5
     x=100000
-    while [ $i -le 7 ]
+    while [ $i -le 9 ]
     do
         if ! test -f unif_${i}; then
             echo "    [++] generating unif_${i}"
@@ -263,7 +231,7 @@ generate_adapt_bench() {
 
     if ! test -f emails_string; then
         echo "    [++] generating emails_string"
-        $WORKLOAD_GEN_PATH -t adapt-string --kdist real $REAL_DATASETS_PATH/emails.txt -o emails_string -q 100000
+        $WORKLOAD_GEN_PATH -t adapt-string --kdist real $REAL_DATASETS_PATH/emails.txt -o emails_string -q 10000
     else 
         echo "    [--] emails_string already generated"
     fi
@@ -293,14 +261,6 @@ generate_concurrency_bench() {
     fi
 }
 
-
-echo "[!!] generating corr_bench"
-mkdir -p $OUT_PATH/corr_bench && cd $OUT_PATH/corr_bench || exit 1
-if ! generate_corr_bench ; then
-    echo "[!!] generate_corr_bench generation failed"
-    exit 1
-fi
-echo "[!!] corr_bench generated"
 
 echo "[!!] generating fpr_bench"
 mkdir -p $OUT_PATH/fpr_bench && cd $OUT_PATH/fpr_bench || exit 1

@@ -474,8 +474,13 @@ wormleaf_int_alloc(struct wormhole_int * const map, struct wormleaf_int * const 
   rwlock_init(&(leaf->leaflock));
   spinlock_init(&(leaf->sortlock));
 
+#ifdef WORMHOLE_GLOBAL_SLAB
+  // Shared freelist may return a leaf with another map's version.
+  atomic_store_explicit(&(leaf->lv), (u64)0, MO_RELEASE);
+#else
   // keep the old version; new version will be assigned by split functions
   //leaf->lv = 0;
+#endif
 
   leaf->prev = prev;
   leaf->next = next;
@@ -3234,7 +3239,7 @@ wh_int_create(void)
 {
   // kvmap_mm_ndf (kv.h) will let the caller allocate the kv when inserting
   // This can avoid a memcpy if the caller does not have the data in a struct kv
-  return wormhole_int_create(&kvmap_mm_dup);
+  return wormhole_int_create(&kvmap_mm_ndf);
 }
 
   struct wormref_int *

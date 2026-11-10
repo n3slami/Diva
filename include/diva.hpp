@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -26,11 +27,13 @@
 #include "wormhole/wh_int.h"
 
 // 0: Allows for non-existent actual suffixes. For unit tests.
-// 1: Forces a suffix length of at least half of the slot width. For the EnWiki and Quotes datasets.
-// 2: Forces a suffix length slightly larger than half of the slot width. For the Emails dataset.
-#ifndef ACTUAL_SUFFIX_LEN_MODE 
+// 1: Forces a suffix length of at least half of the slot width. For the EnWiki dataset.
+// 2: Forces a suffix length slightly smaller than half of the slot width. For the Emails dataset.
+// 3: Forces a suffix length smaller than half of the slot width. For the Quotes dataset.
+//#ifndef ACTUAL_SUFFIX_LEN_MODE 
 #define ACTUAL_SUFFIX_LEN_MODE 0
-#endif
+//#endif
+
 
 namespace diva {
 
@@ -84,6 +87,8 @@ enum class PayloadType {
 
 template <DivaType diva_type=DivaType::Standard, PayloadType payload_type=PayloadType::None>
 class Diva {
+    static_assert(diva_type != DivaType::BinaryTrie || payload_type == PayloadType::None,
+                  "Payloads are not supported in BinaryTrie mode");
     friend class Iterator;
     friend class DivaTests;
     friend class InfixStoreTests;
@@ -255,6 +260,7 @@ public:
         uint8_t next_to_fetch_contents_[iterator_local_buf_len], end_key_contents_[iterator_local_buf_len];
         uint8_t shared_prefix_[iterator_local_buf_len], current_key_contents_[iterator_local_buf_len];
         std::vector<uint64_t> infixes_, bit_counts_, payloads_;
+        std::vector<std::string> trie_keys_;
         uint32_t ind_ = 0;
         std::function<bool(const uint64_t *)> should_remove_;
         bool first_store_to_fetched_and_delete_ = true;
@@ -329,7 +335,7 @@ private:
                    const uint32_t size_grade, const uint32_t payload_size=0) {
             SetSizeGrade(size_grade);
             const uint64_t word_count = GetPtrWordCount(slot_count, slot_size, payload_size);
-            rwlock.store(0, std::memory_order::memory_order_release);
+            rwlock.store(0, std::memory_order_release);
             ptr = new uint64_t[word_count];
             memset(ptr, 0, sizeof(uint64_t) * word_count);
         }
@@ -340,7 +346,7 @@ private:
                     num_sample_payloads(other.num_sample_payloads),
                     rwlock(0),
                     ptr(other.ptr) { 
-            rwlock.store(0, std::memory_order::memory_order_release);
+            rwlock.store(0, std::memory_order_release);
         }
         InfixStore(InfixStore &&other) = default;
         InfixStore &operator=(const InfixStore &other) = default;
@@ -354,8 +360,8 @@ private:
 
         static uint64_t GetPtrWordCount(const uint32_t slot_count, const uint32_t slot_size, const uint32_t payload_size=0) {
             if constexpr (payload_type == PayloadType::FixedLength)
-                return num_metadata_offset_words + (Diva::infix_store_target_size + slot_count * (slot_size + 1 + payload_size) + 63) / 64;
-            return num_metadata_offset_words + (Diva::infix_store_target_size + slot_count * (slot_size + 1) + 63) / 64;
+                return num_metadata_offset_words + (Diva::infix_store_target_size + slot_count * (slot_size + 1 + payload_size) + 63) / 64 + 1;
+            return num_metadata_offset_words + (Diva::infix_store_target_size + slot_count * (slot_size + 1) + 63) / 64 + 1;
         }
 
         uint64_t GetFullSlotCount() const {
@@ -425,7 +431,7 @@ private:
 
         Infix(const uint64_t infix=0):
                 infix_(infix) { }
-        Infix(uint64_t *ptr, uint32_t bit_pos, uint32_t slot_size);
+        Infix(uint64_t *ptr, uint32_t bit_pos, uint32_t slot_size, uint32_t max_bit_pos);
         Infix(const Infix& other);
         ~Infix() = default;
 
@@ -461,7 +467,7 @@ private:
                                 uint32_t slot_size) const;
         void SerializeToInfixStore(InfixStore& store, uint32_t pos, uint32_t store_size, uint32_t slot_size) const;
         void SerializeToPtr(void *ptr, uint32_t bit_pos, uint32_t slot_size) const;
-        void DeserializeFromPtr(void *ptr, uint32_t bit_pos, uint32_t slot_size);
+        void DeserializeFromPtr(void *ptr, uint32_t bit_pos, uint32_t slot_size, uint32_t max_bit_pos);
         uint32_t GetNumTrieBitsFromInfixStore(const InfixStore& infix_store,
                                               uint32_t slot_pos, uint32_t slot_size) const;
         uint32_t GetNumTrieSlotsFromInfixStore(const InfixStore& infix_store,
@@ -481,6 +487,7 @@ private:
                                     uint32_t start_bit_1,
                                     const uint8_t *key_2,
                                     uint32_t bit_count_2) const;
+        uint32_t GetNumPrefixKeys() const;
 
     private:
         static constexpr uint32_t has_prefix_keys_bit_pos = 63;
@@ -491,7 +498,6 @@ private:
         bool HasPrefixKeys() const;
         void SetHasPrefixKeys(bool has_prefix_keys);
         void UpdateNumPrefixKeys(int64_t delta);
-        uint32_t GetNumPrefixKeys() const;
         
         // Assumes word-aligned buffers
         // Returns the position of the first differring bit +1, multiplied by the usual
@@ -553,7 +559,8 @@ private:
     uint64_t implicit_scalars_[infix_store_target_size / 2 + 1];
     std::atomic<uint64_t> n_keys_ = 0;
 
-    uint32_t bulk_load_streaming_ind_, bulk_load_streaming_max_len_;
+    uint32_t bulk_load_streaming_ind_ = 0, bulk_load_streaming_max_len_ = 0;
+    bool bulk_load_first_key_is_min_ = false;
     InfiniteByteString bulk_load_left_key_, bulk_load_key_list_[infix_store_target_size];
     uint64_t *bulk_load_left_payload_ = nullptr, *bulk_load_payload_list_ = nullptr;
 
@@ -666,7 +673,8 @@ private:
                                  const uint32_t total_implicit=infix_store_target_size,
                                  std::function<bool(const uint64_t *)> should_remove=nullptr,
                                  const InfiniteByteString original_key={nullptr, 0},
-                                 const uint32_t original_key_start_bit=0);
+                                 const uint32_t original_key_start_bit=0,
+                                 bool take_first_match=false);
     // Returns the "next implicit" that should then be removed in the deletion
     // iterator, as well as the number of slots that were ultimately deleted.
     // Assumes that `l_key` and `r_key` are full length infixes. Removes
@@ -995,6 +1003,7 @@ GetLowerUpperBoundsRetry:
         it.leaf = nullptr;
         it.is = 0;
         wh_iter_seek_pred(&it, key.str, key.length, write);
+        bool have_prev = false;
         while (true) {
             if (!unlock) {
                 const uint32_t prev_l_ind = l_ind == 2 ? 0 : l_ind + 1;
@@ -1029,10 +1038,11 @@ GetLowerUpperBoundsRetry:
                 break;
             }
 
-            if (key < next_key)
+            if (key < next_key && have_prev)
                 break;
             prev_key = next_key;
             infix_store_ptr = dummy_infix_store_ptr;
+            have_prev = true;
             wh_iter_skip1(&it, write, unlock);
         }
         // Increment to make sure `l_ind` points to the first pointer
@@ -1044,7 +1054,8 @@ GetLowerUpperBoundsRetry:
         OrderLeaves(leaves, l_ind, r_ind);
 
 #ifdef DEBUG
-    assert(prev_key <= key);
+    assert(prev_key <= key
+           || std::all_of(key.str, key.str + key.length, [](const uint8_t b) { return b == 0; }));
     assert(next_key.str == nullptr || (key < next_key || prev_key == next_key));
 #endif // DEBUG
 }
@@ -1351,7 +1362,7 @@ inline bool Diva<diva_type, payload_type>::RangeQuery(const uint8_t *input_l, co
         }
     }
 
-    if (prev_key == l_key || (next_key.str != nullptr && next_key <= r_key)) {
+    if ((l_key <= prev_key && prev_key <= r_key) || (next_key.str != nullptr && next_key <= r_key)) {
         UnlockLeaves(leaves_to_unlock, it_write_lock);
         return true;
     }
@@ -1510,6 +1521,12 @@ inline uint32_t Diva<diva_type, payload_type>::InsertSplit(const InfiniteByteStr
     InfixStore *infix_store_ptr;
     void *leaves_to_unlock[3] = {};
 
+#ifdef DEBUG
+    if (key.str[0] == 0b11001110 && key.str[1] == 0b10100111 && key.str[2] == 0b11110101 && key.str[3] == 0b10100111 && key.str[4] == 0b11010110 && key.str[5] == 0b00011101 && key.str[6] == 0b01011000 && key.str[7] == 0b00001111)
+        std::cerr << "welp, here we are" << std::endl;
+#endif // DEBUG
+
+
     InfiniteByteString next_key {};
     InfiniteByteString prev_key {};
 
@@ -1559,9 +1576,7 @@ inline uint32_t Diva<diva_type, payload_type>::InsertSplit(const InfiniteByteStr
         for (auto& infix : infix_vec) {
             const uint64_t infix_val = infix.infix_ & (infix.infix_ - 1);
             const uint64_t mask = ((infix.infix_ & (-infix.infix_)) << 1) - 1;
-            if (infix_val < separator - 1)
-                left_infix_vec_init.push_back(infix);
-            else if ((infix_val | mask) == (separator | mask)) {
+            if ((infix_val | mask) == (separator | mask)) {
                 if (infix.num_trie_bits_ > 0) {     // Check and split trie
                     const InfiniteByteString key_trie = {key.str, 8 * key.length};
                     const auto [trie_keys, trie_key_contents] = infix.GetStrings(infix_size_);
@@ -1598,9 +1613,14 @@ inline uint32_t Diva<diva_type, payload_type>::InsertSplit(const InfiniteByteStr
                     num_duplicates++;
                 }
             }
+            else if (infix_val < separator - 1)
+                left_infix_vec_init.push_back(infix);
             else 
                 right_infix_vec_init.push_back(infix);
         }
+
+        std::stable_sort(left_infix_vec_init.begin(), left_infix_vec_init.end());
+        std::stable_sort(right_infix_vec_init.begin(), right_infix_vec_init.end());
 
         // Split the infixes as needed
         const uint32_t shared_word_byte = (shared / 64) * 8;
@@ -1635,6 +1655,11 @@ inline uint32_t Diva<diva_type, payload_type>::InsertSplit(const InfiniteByteStr
 
         InfixStore store_lt = AllocateInfixStoreWithVector(left_infix_vec, total_implicit_lt);
         InfixStore store_gt = AllocateInfixStoreWithVector(right_infix_vec, total_implicit_gt);
+
+#ifdef DEBUG
+        GetInfixVector(store_lt);
+        GetInfixVector(store_gt);
+#endif // DEBUG
 
         auto *ptr_to_free = infix_store.ptr;
         infix_store.status = store_lt.status;
@@ -2005,12 +2030,10 @@ inline std::vector<typename Diva<diva_type, payload_type>::Infix>
 Diva<diva_type, payload_type>::UpdateInfixVector(const std::vector<Infix>& infix_vec, const uint32_t shamt,
                                                  const uint64_t lower_lim, const uint64_t upper_lim,
                                                  const uint32_t implicit_size) const {
-    bool should_sort = false;
     std::vector<Infix> res;
     for (auto& infix_to_split : infix_vec) {
         for (auto infix : infix_to_split.SplitPrefixBits(shamt, infix_size_)) {
             if (lowbit_pos(infix.infix_) >= infix_size_) {
-                should_sort = true;
                 const uint64_t lower_implicit_lim = lower_lim >> infix_size_;
                 const uint64_t upper_implicit_lim = upper_lim >> infix_size_;
                 const uint64_t implicit_part = infix.infix_ >> infix_size_;
@@ -2028,8 +2051,7 @@ Diva<diva_type, payload_type>::UpdateInfixVector(const std::vector<Infix>& infix
             }
         }
     }
-    if (should_sort)
-        std::sort(res.begin(), res.end());
+    std::sort(res.begin(), res.end());
     return std::move(res);
 }
 
@@ -2302,6 +2324,7 @@ inline Diva<diva_type, payload_type>::~Diva() {
         }
         if (it_int.leaf)
             wormleaf_int_unlock_write(it_int.leaf);
+        wh_int_unref(better_tree_int_);
         wh_int_destroy(wh_int_);
     }
     else {
@@ -2319,6 +2342,7 @@ inline Diva<diva_type, payload_type>::~Diva() {
         }
         if (it.leaf)
             wormleaf_unlock_write(it.leaf);
+        wh_unref(better_tree_);
         wh_destroy(wh_);
     }
 }
@@ -2426,7 +2450,7 @@ inline uint32_t Diva<diva_type, payload_type>::DeserializeMetadata(const char *d
     rng_.seed(rng_seed_);
 
     uint64_t n_keys_val;
-    memcpy(&n_keys_val, deser_buf + res, sizeof(rng_seed_));
+    memcpy(&n_keys_val, deser_buf + res, sizeof(n_keys_val));
     res += sizeof(n_keys_val);
     n_keys_.store(n_keys_val, std::memory_order_release);
 
@@ -2669,7 +2693,15 @@ inline void Diva<diva_type, payload_type>::DeleteMerge(InfiniteByteString key) {
         std::vector<Infix> merged_infix_vec = {infix_vec[0]};
         uint32_t merge_count = 1;
         for (int32_t i = 1; i < infix_vec.size(); i++) {
-            if (merged_infix_vec.back().infix_ == infix_vec[i].infix_) {
+            const bool left_prefix_trie = merged_infix_vec.back().num_trie_bits_ == 0 
+                || ((merged_infix_vec.back().trie_[0] & BITMASK(10)) == 0b0001000110)
+                || (merged_infix_vec.back().trie_[0] & 1);
+            const bool right_prefix_trie = infix_vec[i].num_trie_bits_ == 0 
+                || ((infix_vec[i].trie_[0] & BITMASK(10)) == 0b0001000110)
+                || (infix_vec[i].trie_[0] & 1);
+            if (((merged_infix_vec.back().infix_ & 1) 
+                    && merged_infix_vec.back().infix_ == infix_vec[i].infix_)
+                    && (!left_prefix_trie || !right_prefix_trie)) {
                 merged_infix_vec.back().Merge(infix_vec[i], infix_size_);
                 merge_count++;
             }
@@ -2689,19 +2721,28 @@ inline void Diva<diva_type, payload_type>::DeleteMerge(InfiniteByteString key) {
         }
         
         // Subtract out the implicit offset
-        for (auto& infix : merged_infix_vec)
+        const uint64_t left_extraction = ExtractPartialKey(left_key, shared, ignore, implicit_size, 0);
+        const uint64_t right_extraction = ExtractPartialKey(right_key, shared, ignore, implicit_size, 1);
+        for (auto& infix : merged_infix_vec) {
+#ifdef DEBUG
+            assert((infix.infix_ >> infix_size_) >= (left_extraction >> infix_size_));
+            assert((infix.infix_ >> infix_size_) <= (right_extraction >> infix_size_));
+#endif // DEBUG
             infix.infix_ -= implicit << infix_size_;
+        }
 
         // Setup the merged Infix Store
         const uint64_t *old_store_l_ptr = store_l->ptr;
-        const uint64_t left_extraction = ExtractPartialKey(left_key, shared, ignore, implicit_size, 0);
-        const uint64_t right_extraction = ExtractPartialKey(right_key, shared, ignore, implicit_size, 1);
         const uint32_t total_implicit = ((right_extraction >> infix_size_) - (left_extraction >> infix_size_)) + 1;
         InfixStore store = AllocateInfixStoreWithVector(merged_infix_vec, total_implicit); // TODO: Handle payloads
         if constexpr (payload_type == PayloadType::FixedLength) {
             // Make sure the sample payload list is moved
             store.ptr[1] = store_l->ptr[1];
         }
+
+#ifdef DEBUG
+        GetInfixVector(store);
+#endif // DEBUG
 
         store_l->status = store.status;
         store_l->ptr = store.ptr;
@@ -2726,6 +2767,7 @@ inline void Diva<diva_type, payload_type>::DeleteMerge(InfiniteByteString key) {
 
         UnlockLeaves(leaves_to_unlock, it_write_lock);
         n_keys_.fetch_sub(1, std::memory_order_release);
+
         return;
     }
 
@@ -2988,8 +3030,10 @@ Diva<diva_type, payload_type>::UpdateInfixVectorDelete(const uint32_t shared, co
     memset(prefix_contents, 0, (prefix_shared_bits_len + prefix_ignore_bits_len) / 8 + 4);
 
     if (!only_ignore_bits_grew) {   // Set the shared bits up
-        memcpy(prefix_contents, left_key.str + (shared + ignore + 1) / 8,
-              (prefix_shared_bits_len + prefix_offset + 1 + 7) / 8); // +1 to account for the new diff bit
+        memcpy(prefix_contents + (prefix_offset == 7),
+               left_key.str + (shared + ignore + 1) / 8,
+               (prefix_shared_bits_len + prefix_offset + 1 + 7) / 8); // +1 to account for the new diff bit
+        prefix_contents[0] &= ~(1UL << (7 - prefix_offset));
         prefix_contents[0] |= left_key.GetBit(shared) << (7 - prefix_offset);
     }
 
@@ -3011,15 +3055,25 @@ Diva<diva_type, payload_type>::UpdateInfixVectorDelete(const uint32_t shared, co
             }
             else {
                 uint32_t bit_pos = prefix_offset + prefix_shared_bits_len + 2;
+#ifdef DEBUG
+                assert(static_cast<int32_t>(prefix_ignore_bits_len - (8 - bit_pos % 8) + 7) / 8 < 100);
+#endif // DEBUG
                 memset(prefix_contents + bit_pos / 8 + 1,
                        old_diff_bit ? 0x00 : 0xFF,
-                       (prefix_ignore_bits_len - (8 - bit_pos % 8) + 7) / 8);
+                       static_cast<int32_t>(prefix_ignore_bits_len - (8 - bit_pos % 8) + 7) / 8);
 
                 bit_pos--;
                 prefix_contents[bit_pos / 8] &= ~BITMASK(8 - (bit_pos % 8));
                 prefix_contents[bit_pos / 8] |= old_diff_bit << (7 - (bit_pos % 8));
                 if (!old_diff_bit)
                     prefix_contents[(bit_pos + 1) / 8] |= BITMASK(8 - ((bit_pos + 1) % 8));
+                if (prefix_ignore_bits_len > (7 - (bit_pos % 8))) {     // Missed the bits in the next byte...
+                    const uint32_t bit_cnt = prefix_ignore_bits_len - (7 - (bit_pos % 8));
+                    if (old_diff_bit)
+                        prefix_contents[bit_pos / 8 + 1] &= (~BITMASK(bit_cnt)) << (8 - bit_cnt);
+                    else
+                        prefix_contents[bit_pos / 8 + 1] |= BITMASK(bit_cnt) << (8 - bit_cnt);
+                }
             }
             last_old_diff_bit = old_diff_bit;
         }
@@ -3029,7 +3083,7 @@ Diva<diva_type, payload_type>::UpdateInfixVectorDelete(const uint32_t shared, co
 
         // Adjust the infix size and prepend the prefix
         if (new_infix_size < old_infix_size) {
-            prefix_contents[prefix.length / 8] &= ~BITMASK((8 - (prefix.length % 8)) % 8);
+            prefix_contents[prefix.length / 8] &= ~(1UL << (7 - (prefix.length % 8)));
             prefix_contents[prefix.length / 8] |= (infix.infix_ >> (old_infix_size - 2)) 
                                                 << (7 - (prefix.length % 8));
             infix.infix_ &= BITMASK(old_infix_size - 2);
@@ -3041,10 +3095,14 @@ Diva<diva_type, payload_type>::UpdateInfixVectorDelete(const uint32_t shared, co
             prefix_len--;
             prefix.length--;
         }
+        const bool had_trie = infix.num_trie_bits_ != 0;
         infix.PrependPrefix(prefix, prefix_offset + 1, prefix_len - 1,
                 new_infix_size - 1, infix_size_);
         infix.infix_ |= prefix.GetBitBitLength(prefix_offset) << (new_infix_size - 1);
-        res.push_back(infix);
+        if (!had_trie)
+            res.emplace_back(infix.infix_);
+        else 
+            res.push_back(infix);
     }
     return std::move(res);
 }
@@ -3235,7 +3293,7 @@ inline void Diva<diva_type, payload_type>::BulkLoadFixedLength(const t_itr begin
                 uint32_t num_slots_filled = 0;
                 for (auto& infix : infix_vec)
                     num_slots_filled += infix.GetNumSlots(infix_size_);
-                allocation_size_grade = std::lower_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, num_slots_filled) - scaled_sizes_;
+                allocation_size_grade = std::upper_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, num_slots_filled) - scaled_sizes_;
             }
             InfixStore store(scaled_sizes_[allocation_size_grade], infix_size_,
                              allocation_size_grade, payload_size_);
@@ -3342,12 +3400,12 @@ inline void Diva<diva_type, payload_type>::BulkLoadFixedLength(const t_itr begin
             last_infix_pos = i;
         }
 
-        uint32_t allocation_size_grade = std::lower_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, i) - scaled_sizes_;
+        uint32_t allocation_size_grade = std::upper_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, i) - scaled_sizes_;
         if constexpr (diva_type == DivaType::BinaryTrie) {
             uint32_t num_slots_filled = 0;
             for (auto& infix : infix_vec)
                 num_slots_filled += infix.GetNumSlots(infix_size_);
-            allocation_size_grade = std::lower_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, num_slots_filled) - scaled_sizes_;
+            allocation_size_grade = std::upper_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, num_slots_filled) - scaled_sizes_;
         }
         InfixStore store(scaled_sizes_[allocation_size_grade], infix_size_, allocation_size_grade, payload_size_);
         if constexpr (diva_type == DivaType::BinaryTrie)
@@ -3375,6 +3433,8 @@ inline void Diva<diva_type, payload_type>::BulkLoadFixedLength(const t_itr begin
     right_key = {max_str, key_len};
 }
 
+
+static uint64_t stats_num_duplicate_infixes = 0;
 
 template <DivaType diva_type, PayloadType payload_type>
 template <class t_itr>
@@ -3425,13 +3485,24 @@ inline void Diva<diva_type, payload_type>::BulkLoad(const t_itr begin, const t_i
                 last_key_pos = std::distance(begin, last_key_it);
             InfiniteByteString keys[infix_store_target_size - 1];
             infix_vec.clear();
+            bool has_duplicates = false;
             for (int32_t i = 0; i < infix_store_target_size - 1; i++) {
                 sv = *last_key_it;
                 keys[i] = {reinterpret_cast<const uint8_t *>(sv.data()), static_cast<uint32_t>(sv.size())};
                 const uint64_t extraction = ExtractPartialKey(keys[i], shared, ignore, implicit_size, keys[i].GetBit(shared));
                 infix_list[i] = ((extraction | 1ULL) - (prev_implicit << infix_size_));
-                if constexpr (diva_type == DivaType::BinaryTrie) {
-                    keys[i].length *= 8;
+                stats_num_duplicate_infixes += i > 0 && infix_list[i] == infix_list[i - 1];
+
+                if (!has_duplicates && i > 0 &&
+                        (infix_list[i - 1] & (~BITMASK(infix_size_ - tof_bit_count + 1)))
+                            == (infix_list[i] & (~BITMASK(infix_size_ - tof_bit_count + 1)))) {
+                    for (int32_t j = 0; j < i - 1; j++)
+                        infix_vec.emplace_back(infix_list[j]);
+                    has_duplicates = true;
+                    last_infix_pos = i - 1;
+                }
+                keys[i].length *= 8;
+                if (has_duplicates && diva_type == DivaType::BinaryTrie) {
                     if ((infix_list[last_infix_pos] & (~BITMASK(infix_size_ - tof_bit_count + 1)))
                             != (infix_list[i] & (~BITMASK(infix_size_ - tof_bit_count + 1)))) {
                         infix_vec.emplace_back(infix_list[last_infix_pos]);
@@ -3451,7 +3522,7 @@ inline void Diva<diva_type, payload_type>::BulkLoad(const t_itr begin, const t_i
                 }
                 ++last_key_it;
             }
-            if constexpr (diva_type == DivaType::BinaryTrie) {
+            if (has_duplicates && diva_type == DivaType::BinaryTrie) {
                 infix_vec.emplace_back(infix_list[last_infix_pos]);
                 if (infix_store_target_size - 1 - last_infix_pos > 1) {
                     infix_vec.back().BuildTrieAndSuffixes(keys + last_infix_pos,
@@ -3461,20 +3532,21 @@ inline void Diva<diva_type, payload_type>::BulkLoad(const t_itr begin, const t_i
                     infix_vec.back().infix_ |= 1UL << (infix_size_ - tof_bit_count);
                 }
                 last_infix_pos = infix_store_target_size - 1;
-                std::stable_sort(infix_vec.begin(), infix_vec.end());
+                if (tof_bit_count < infix_size_)
+                    std::stable_sort(infix_vec.begin(), infix_vec.end());
             }
             n_keys_.fetch_add(infix_store_target_size, std::memory_order_release);
 
             uint32_t allocation_size_grade = size_scalar_shrink_grow_sep;
-            if constexpr (diva_type == DivaType::BinaryTrie) {
+            if (has_duplicates && diva_type == DivaType::BinaryTrie) {
                 uint32_t num_slots_filled = 0;
                 for (auto& infix : infix_vec)
                     num_slots_filled += infix.GetNumSlots(infix_size_);
-                allocation_size_grade = std::lower_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, num_slots_filled) - scaled_sizes_;
+                allocation_size_grade = std::upper_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, num_slots_filled) - scaled_sizes_;
             }
             InfixStore store(scaled_sizes_[allocation_size_grade], infix_size_,
                              allocation_size_grade, payload_size_);
-            if constexpr (diva_type == DivaType::BinaryTrie)
+            if (has_duplicates && diva_type == DivaType::BinaryTrie)
                 LoadVectorToInfixStore(store, infix_vec, total_implicit, true, payload_list);
             else 
                 LoadListToInfixStore(store, infix_list, infix_store_target_size - 1, total_implicit, true, payload_list);
@@ -3519,13 +3591,24 @@ inline void Diva<diva_type, payload_type>::BulkLoad(const t_itr begin, const t_i
             last_key_pos = std::distance(begin, last_key_it);
         InfiniteByteString keys[infix_store_target_size - 1];
         infix_vec.clear();
+        bool has_duplicates = false;
         while (last_key_it != key_it) {
             sv = *last_key_it;
             keys[i] = {reinterpret_cast<const uint8_t *>(sv.data()), static_cast<uint32_t>(sv.size())};
             const uint64_t extraction = ExtractPartialKey(keys[i], shared, ignore, implicit_size, keys[i].GetBit(shared));
             infix_list[i] = ((extraction | 1ULL) - (prev_implicit << infix_size_));
-            if constexpr (diva_type == DivaType::BinaryTrie) {
-                keys[i].length *= 8;
+            stats_num_duplicate_infixes += i > 0 && infix_list[i] == infix_list[i - 1];
+
+            if (!has_duplicates && i > 0 &&
+                    (infix_list[i - 1] & (~BITMASK(infix_size_ - tof_bit_count + 1)))
+                        == (infix_list[i] & (~BITMASK(infix_size_ - tof_bit_count + 1)))) {
+                for (int32_t j = 0; j < i - 1; j++)
+                    infix_vec.emplace_back(infix_list[j]);
+                has_duplicates = true;
+                last_infix_pos = i - 1;
+            }
+            keys[i].length *= 8;
+            if (has_duplicates && diva_type == DivaType::BinaryTrie) {
                 if ((infix_list[last_infix_pos] & (~BITMASK(infix_size_ - tof_bit_count + 1)))
                         != (infix_list[i] & (~BITMASK(infix_size_ - tof_bit_count + 1)))) {
                     infix_vec.emplace_back(infix_list[last_infix_pos]);
@@ -3547,7 +3630,7 @@ inline void Diva<diva_type, payload_type>::BulkLoad(const t_itr begin, const t_i
             ++last_key_it;
             n_keys_.fetch_add(1, std::memory_order_release);
         }
-        if constexpr (diva_type == DivaType::BinaryTrie) {
+        if (has_duplicates && diva_type == DivaType::BinaryTrie) {
             infix_vec.emplace_back(infix_list[last_infix_pos]);
             if (i - last_infix_pos > 1) {
                 infix_vec.back().BuildTrieAndSuffixes(keys + last_infix_pos,
@@ -3557,18 +3640,19 @@ inline void Diva<diva_type, payload_type>::BulkLoad(const t_itr begin, const t_i
                 infix_vec.back().infix_ |= 1UL << (infix_size_ - tof_bit_count);
             }
             last_infix_pos = i;
-            std::stable_sort(infix_vec.begin(), infix_vec.end());
+            if (tof_bit_count < infix_size_)
+                std::stable_sort(infix_vec.begin(), infix_vec.end());
         }
 
-        uint32_t allocation_size_grade = std::lower_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, i) - scaled_sizes_;
-        if constexpr (diva_type == DivaType::BinaryTrie) {
+        uint32_t allocation_size_grade = std::upper_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, i) - scaled_sizes_;
+        if (has_duplicates && diva_type == DivaType::BinaryTrie) {
             uint32_t num_slots_filled = 0;
             for (auto& infix : infix_vec)
                 num_slots_filled += infix.GetNumSlots(infix_size_);
-            allocation_size_grade = std::lower_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, num_slots_filled) - scaled_sizes_;
+            allocation_size_grade = std::upper_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, num_slots_filled) - scaled_sizes_;
         }
         InfixStore store(scaled_sizes_[allocation_size_grade], infix_size_, allocation_size_grade, payload_size_);
-        if constexpr (diva_type == DivaType::BinaryTrie)
+        if (has_duplicates && diva_type == DivaType::BinaryTrie)
             LoadVectorToInfixStore(store, infix_vec, total_implicit, true, payload_list);
         else 
             LoadListToInfixStore(store, infix_list, i, total_implicit, true, payload_list);
@@ -3619,6 +3703,8 @@ inline void Diva<diva_type, payload_type>::BulkLoadStreaming(const uint8_t *key,
         if constexpr (payload_type == PayloadType::FixedLength)
             copy_bitmap_to_bitmap(payload, 0, bulk_load_left_payload_, 0, payload_size_);
         bulk_load_streaming_max_len_ = key_len;
+        bulk_load_first_key_is_min_ = std::all_of(key, key + key_len,
+                                                  [](const uint8_t b) { return b == 0; });
         return;
     }
     bulk_load_streaming_max_len_ = std::max(bulk_load_streaming_max_len_, key_len);
@@ -3672,7 +3758,7 @@ inline void Diva<diva_type, payload_type>::BulkLoadStreaming(const uint8_t *key,
         uint32_t num_slots_filled = 0;
         for (auto& infix : infix_vec)
             num_slots_filled += infix.GetNumSlots(infix_size_);
-        allocation_size_grade = std::lower_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, num_slots_filled) - scaled_sizes_;
+        allocation_size_grade = std::upper_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, num_slots_filled) - scaled_sizes_;
     }
     InfixStore store(scaled_sizes_[allocation_size_grade], infix_size_,
                      allocation_size_grade, payload_size_);
@@ -3710,13 +3796,31 @@ inline void Diva<diva_type, payload_type>::BulkLoadStreaming(const uint8_t *key,
 
 template <DivaType diva_type, PayloadType payload_type>
 inline void Diva<diva_type, payload_type>::BulkLoadStreamingFinish() {
+    if (bulk_load_left_key_.str == nullptr)
+        return;
     uint8_t *key_copy = new uint8_t[bulk_load_streaming_max_len_];
+    const auto tree_key_absent = [&](const uint8_t *k, const uint32_t len) {
+        if constexpr (diva_type == DivaType::Int)
+            return !wh_int_probe(better_tree_int_, k, len);
+        else
+            return !wh_probe(better_tree_, k, len);
+    };
     memset(key_copy, 0x00, bulk_load_streaming_max_len_);
-    AddTreeKey(key_copy, bulk_load_streaming_max_len_);
+    if (!bulk_load_first_key_is_min_ && tree_key_absent(key_copy, bulk_load_streaming_max_len_))
+        AddTreeKey(key_copy, bulk_load_streaming_max_len_);
     memset(key_copy, 0xFF, bulk_load_streaming_max_len_);
-    AddTreeKey(key_copy, bulk_load_streaming_max_len_);
+    if (tree_key_absent(key_copy, bulk_load_streaming_max_len_))
+        AddTreeKey(key_copy, bulk_load_streaming_max_len_);
+    delete[] key_copy;
 
-    if (bulk_load_streaming_ind_ > 0) {
+    if (bulk_load_streaming_ind_ == 0) {
+        if (tree_key_absent(bulk_load_left_key_.str, bulk_load_left_key_.length)) {
+            if constexpr (payload_type == PayloadType::FixedLength)
+                AddTreeKey(bulk_load_left_key_.str, bulk_load_left_key_.length, bulk_load_left_payload_);
+            else
+                AddTreeKey(bulk_load_left_key_.str, bulk_load_left_key_.length);
+        }
+    } else if (bulk_load_streaming_ind_ > 0) {
         const InfiniteByteString bulk_load_right_key = bulk_load_key_list_[bulk_load_streaming_ind_ - 1];
         bulk_load_key_list_[bulk_load_streaming_ind_ - 1] = {};
         bulk_load_streaming_ind_--;
@@ -3747,21 +3851,23 @@ inline void Diva<diva_type, payload_type>::BulkLoadStreamingFinish() {
             }
         }
         if constexpr (diva_type == DivaType::BinaryTrie) {
-            infix_vec.emplace_back(infix_list[last_infix_pos]);
-            if (bulk_load_streaming_ind_ - last_infix_pos > 1) {
-                infix_vec.back().BuildTrieAndSuffixes(bulk_load_key_list_ + last_infix_pos,
-                        bulk_load_streaming_ind_ - last_infix_pos, key_start_bit, infix_size_,
-                        false, false, true);
+            if (bulk_load_streaming_ind_ > 0) {
+                infix_vec.emplace_back(infix_list[last_infix_pos]);
+                if (bulk_load_streaming_ind_ - last_infix_pos > 1) {
+                    infix_vec.back().BuildTrieAndSuffixes(bulk_load_key_list_ + last_infix_pos,
+                            bulk_load_streaming_ind_ - last_infix_pos, key_start_bit, infix_size_,
+                            false, false, true);
+                }
             }
             last_infix_pos = bulk_load_streaming_ind_;
         }
         void *dummy_locked_leaf_addrs[3] = {nullptr, nullptr, nullptr};
-        uint32_t allocation_size_grade = std::lower_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, bulk_load_streaming_ind_) - scaled_sizes_;
+        uint32_t allocation_size_grade = std::upper_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, bulk_load_streaming_ind_) - scaled_sizes_;
         if constexpr (diva_type == DivaType::BinaryTrie) {
             uint32_t num_slots_filled = 0;
             for (auto& infix : infix_vec)
                 num_slots_filled += infix.GetNumSlots(infix_size_);
-            allocation_size_grade = std::lower_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, num_slots_filled) - scaled_sizes_;
+            allocation_size_grade = std::upper_bound(scaled_sizes_, scaled_sizes_ + size_scalar_count, num_slots_filled) - scaled_sizes_;
         }
         InfixStore store(scaled_sizes_[allocation_size_grade], infix_size_, allocation_size_grade, payload_size_);
         if constexpr (diva_type == DivaType::BinaryTrie)
@@ -4258,7 +4364,7 @@ inline void Diva<diva_type, payload_type>::ShiftRunendsRight(InfixStore &store, 
     // Update `popcnts`
     const uint32_t num_bits_to_read = std::max<int32_t>(r + shamt - std::max(infix_store_target_size / 2, l + shamt), 0)
                                     - std::max<int32_t>(r - std::max(infix_store_target_size / 2, l), 0);
-    uint32_t read_bit_pos = infix_store_target_size / 2 - num_bits_to_read;
+    uint32_t read_bit_pos = std::min(infix_store_target_size / 2, r) - num_bits_to_read;
     uint64_t read_buf = 0;
     uint32_t read_buf_filled_len = 0, num_bits_read = 0;
     while (num_bits_read < num_bits_to_read) {
@@ -4287,7 +4393,7 @@ inline void Diva<diva_type, payload_type>::ShiftRunendsLeft(InfixStore &store, c
     // Update `popcnts`
     const uint32_t num_bits_to_read = std::max<int32_t>(std::min(r - shamt, infix_store_target_size / 2) - (l - shamt), 0)
                                     - std::max<int32_t>(std::min(r, infix_store_target_size / 2) - l, 0);
-    uint32_t read_bit_pos = infix_store_target_size / 2;
+    uint32_t read_bit_pos = std::max(infix_store_target_size / 2, l);
     uint64_t read_buf = 0;
     uint32_t read_buf_filled_len = 0, num_bits_read = 0;
     while (num_bits_read < num_bits_to_read) {
@@ -4348,6 +4454,9 @@ inline uint32_t Diva<diva_type, payload_type>::MakeRoomFromSlot(InfixStore &stor
     int32_t current_pos = FindEmptySlotAfter(store, runend_pos);
     while (num_empty_slots_to_right < num_slots && current_pos < store_size) {
         if (GetSlot(store, current_pos) == 0) {
+            #ifdef DEBUG
+            assert(!GetRunendBit(store, current_pos));
+            #endif // DEBUG
             empty_slots_to_right[num_empty_slots_to_right++] = current_pos;
             current_pos++;
         }
@@ -4406,10 +4515,14 @@ inline bool Diva<diva_type, payload_type>::SlotHasTrie(const InfixStore &store,
                                                        const uint32_t runend_pos) const {
     static_assert(diva_type == DivaType::BinaryTrie);
     const uint64_t current_slot = GetSlot(store, pos);
+#ifdef DEBUG
     assert(current_slot);
+#endif // DEBUG
+    if (ACTUAL_SUFFIX_LEN_MODE == 0 && !(current_slot & 1))
+        return false;
     if (pos < runend_pos) {
         const uint64_t lookahead = GetSlot(store, pos + 1);
-        if (lookahead == 0 || (lookahead | (lookahead - 1)) < current_slot)
+        if (highbit_pos(lookahead) < highbit_pos(current_slot))
             return true;
     }
     return false;
@@ -4428,12 +4541,13 @@ inline std::pair<bool, uint32_t> Diva<diva_type, payload_type>::FindInfixInRun(c
             return {true, i};
         else if ((current_slot & (current_slot - 1)) > explicit_part - 1)
             return {false, i};
-        else if (i < runend_pos && current_slot & 1) {  // There might be a trie we should skip
+        else if (i < runend_pos) {  // There might be a trie we should skip
             if constexpr (diva_type == DivaType::BinaryTrie) {
                 if (SlotHasTrie(store, i, runend_pos)) {
                     const Infix infix_to_skip(store.ptr + num_metadata_offset_words,
                                               infix_store_target_size + scaled_sizes_[size_grade] + infix_size_ * i,
-                                              infix_size_);
+                                              infix_size_, infix_store_target_size + scaled_sizes_[size_grade]
+                    + infix_size_ * (runend_pos + 1));
                     i += infix_to_skip.GetNumSlots(infix_size_) - 1;
                 }
             }
@@ -4452,7 +4566,7 @@ inline void Diva<diva_type, payload_type>::InsertRawIntoInfixStore(InfixStore &s
     if constexpr (payload_type == PayloadType::FixedLength)
         assert(payload != nullptr);
     uint32_t size_grade = store.GetSizeGrade();
-    
+
     const uint64_t full_slot_count = store.GetFullSlotCount();
     if (full_slot_count >= (size_grade ? scaled_sizes_[size_grade - 1] : exception_scaled_size_)) {
 #ifdef DEBUG
@@ -4471,7 +4585,7 @@ inline void Diva<diva_type, payload_type>::InsertRawIntoInfixStore(InfixStore &s
     const int32_t mapped_pos = GetMappedPos(implicit_part, size_grade, implicit_scalar);
     const uint32_t key_rank = RankOccupieds(store, implicit_part);
     const bool is_occupied = GetOccupiedBit(store, implicit_part);
-    uint32_t num_slots_filled = 1;
+    int32_t num_slots_filled = 1;
     if (!is_occupied) {
         const int32_t next_runend = std::min<int32_t>(SelectRunends(store, key_rank), scaled_sizes_[size_grade]);
         const int32_t previous_runend = key_rank > 0 ? static_cast<int32_t>(SelectRunends(store, key_rank - 1)) : -1;
@@ -4528,7 +4642,8 @@ inline void Diva<diva_type, payload_type>::InsertRawIntoInfixStore(InfixStore &s
                 if (SlotHasTrie(store, insert_pos, runend_pos)) {
                     infix_to_update = Infix(store.ptr + num_metadata_offset_words,
                                             infix_store_target_size + scaled_sizes_[size_grade] + infix_size_ * insert_pos,
-                                            infix_size_);
+                                            infix_size_, infix_store_target_size + scaled_sizes_[size_grade]
+                    + infix_size_ * (runend_pos + 1));
                     original_num_slots = infix_to_update.GetNumSlots(infix_size_);
                 }
                 else {
@@ -4545,9 +4660,20 @@ inline void Diva<diva_type, payload_type>::InsertRawIntoInfixStore(InfixStore &s
                         infix_size_);
                 const uint32_t new_num_slots = infix_to_update.GetNumSlots(infix_size_);
                 num_slots_filled = new_num_slots - original_num_slots;
-                if (new_num_slots > original_num_slots)
+                if (num_slots_filled > 0) {
                     insert_pos = MakeRoomFromSlot(store, insert_pos, runend_pos, new_num_slots - original_num_slots);
-                infix_to_update.SerializeToInfixStore(store, insert_pos, scaled_sizes_[size_grade], infix_size_);
+                    infix_to_update.SerializeToInfixStore(store, insert_pos, scaled_sizes_[size_grade], infix_size_);
+                }
+                else if (num_slots_filled == 0)
+                    infix_to_update.SerializeToInfixStore(store, insert_pos, scaled_sizes_[size_grade], infix_size_);
+                else {
+                    // TODO: We should really handle this more nicely, but I'm just trying to get this over with.
+                    for (int32_t tof = 0; tof < -num_slots_filled; tof++)
+                        SetSlot(store, insert_pos + tof, infix_to_update.infix_);
+                    infix_to_update.SerializeToInfixStore(store, insert_pos - num_slots_filled, scaled_sizes_[size_grade], infix_size_);
+                    for (int32_t tof = 0; tof < -num_slots_filled; tof++)
+                        DeleteRawFromInfixStore(store, key, total_implicit, nullptr, {nullptr, 0}, 0, true);
+                }
             }
             else {
                 insert_pos = MakeRoomFromSlot(store, insert_pos, runend_pos, 1);
@@ -4628,6 +4754,7 @@ inline void Diva<diva_type, payload_type>::AdaptRawInInfixStore(InfixStore &stor
     const int32_t runend_pos = SelectRunends(store, key_rank);
 #ifdef DEBUG
     assert(runend_pos < static_cast<int32_t>(scaled_sizes_[size_grade]));
+    assert(store.GetFullSlotCount() < scaled_sizes_[size_grade]);
 #endif // DEBUG
     const int32_t runstart_pos = std::max(key_rank ? static_cast<int32_t>(SelectRunends(store, key_rank - 1)) : -1,
                                           FindEmptySlotBefore(store, runend_pos)) + 1;
@@ -4643,7 +4770,8 @@ inline void Diva<diva_type, payload_type>::AdaptRawInInfixStore(InfixStore &stor
             if (SlotHasTrie(store, current_pos, runend_pos)) {
                 infix_to_adapt = Infix(store.ptr + num_metadata_offset_words, 
                                        infix_store_target_size + scaled_sizes_[size_grade] + infix_size_ * current_pos,
-                                       infix_size_);
+                                       infix_size_, infix_store_target_size + scaled_sizes_[size_grade]
+                    + infix_size_ * (runend_pos + 1));
                 const uint32_t key_start_bit = original_key_start_bit + infix_size_ - mask_size;
                 adapt_pos = infix_to_adapt.GetLongestMatch(original_key, key_start_bit, infix_size_) >= 0 ? current_pos
                           : adapt_pos;
@@ -4658,7 +4786,8 @@ inline void Diva<diva_type, payload_type>::AdaptRawInInfixStore(InfixStore &stor
         else if (SlotHasTrie(store, current_pos, runend_pos)) {
             const Infix infix_to_skip = Infix(store.ptr + num_metadata_offset_words, 
                                               infix_store_target_size + scaled_sizes_[size_grade] + infix_size_ * current_pos,
-                                              infix_size_);
+                                              infix_size_, infix_store_target_size + scaled_sizes_[size_grade]
+                    + infix_size_ * (runend_pos + 1));
             current_pos += infix_to_skip.GetNumSlots(infix_size_);
         }
         else
@@ -4682,7 +4811,7 @@ inline void Diva<diva_type, payload_type>::AdaptRawInInfixStore(InfixStore &stor
         if (store.GetFullSlotCount() >= scaled_sizes_[size_grade]) {    // Resize to create enough room and try again
             ResizeInfixStore(store, total_implicit);
             store.UpdateFullSlotCount(-static_cast<int32_t>(num_slots_filled));
-            AdaptRawInInfixStore(store, key, original_key, original_key_start_bit, adapt_length);
+            //AdaptRawInInfixStore(store, key, original_key, original_key_start_bit, adapt_length, total_implicit, payload);
             return;
         }
         if (new_num_slots > original_num_slots)
@@ -4702,14 +4831,13 @@ inline void Diva<diva_type, payload_type>::AdaptRawInInfixStore(InfixStore &stor
             if (store.GetFullSlotCount() >= scaled_sizes_[size_grade]) {    // Resize to create enough room and try again
                 ResizeInfixStore(store, total_implicit);
                 store.UpdateFullSlotCount(-static_cast<int32_t>(num_slots_filled));
-                AdaptRawInInfixStore(store, key, original_key, original_key_start_bit, adapt_length);
+                //AdaptRawInInfixStore(store, key, original_key, original_key_start_bit, adapt_length, total_implicit, payload);
                 return;
             }
             adapt_pos = MakeRoomFromSlot(store, adapt_pos, runend_pos, num_slots_filled);
         }
         infix_to_adapt.SerializeToInfixStore(store, adapt_pos, scaled_sizes_[size_grade], infix_size_);
     }
-    store.UpdateFullSlotCount(num_slots_filled);
 
 #ifdef DEBUG
     {
@@ -4740,11 +4868,15 @@ inline void Diva<diva_type, payload_type>::DeleteRawFromInfixStore(InfixStore &s
                                                                    const uint32_t total_implicit,
                                                                    std::function<bool(const uint64_t *)> should_remove,
                                                                    const InfiniteByteString original_key,
-                                                                   const uint32_t original_key_start_bit) {
+                                                                   const uint32_t original_key_start_bit,
+                                                                   bool take_first_full_match) {
     uint32_t size_grade = store.GetSizeGrade();
     const uint64_t full_slot_count = store.GetFullSlotCount();
-    if (size_grade > 0 && full_slot_count <= (size_grade > 1 ? scaled_sizes_[size_grade - 2] : exception_scaled_size_))
+    if (!take_first_full_match && 
+            (size_grade > 0 
+                && full_slot_count <= (size_grade > 1 ? scaled_sizes_[size_grade - 2] : exception_scaled_size_))) {
         ResizeInfixStore(store, total_implicit);
+    }
     size_grade = store.GetSizeGrade();
     const uint64_t store_size = scaled_sizes_[size_grade];
 
@@ -4781,7 +4913,8 @@ inline void Diva<diva_type, payload_type>::DeleteRawFromInfixStore(InfixStore &s
     bool found_empty_right = false;
     while (current_pos < store_size && !found_empty_right) {
         const uint64_t mask = ((current_slot & -current_slot) << 1) - 1;
-        bool remove = (implicit_part == current_implicit) && ((current_slot | mask) == (explicit_part | mask));
+        bool remove = take_first_full_match ? (to_remove == -1 && (implicit_part == current_implicit && current_slot == explicit_part))
+                                       : (implicit_part == current_implicit && (current_slot | mask) == (explicit_part | mask));
         if constexpr (payload_type == PayloadType::FixedLength) {
             if (should_remove && remove) {
                 uint64_t payload[(payload_size_ + 63) / 64 + 1];
@@ -4793,7 +4926,8 @@ inline void Diva<diva_type, payload_type>::DeleteRawFromInfixStore(InfixStore &s
             if (remove && SlotHasTrie(store, current_pos, current_runend_pos)) {
                 const Infix infix_to_get_longest_match(store.ptr + num_metadata_offset_words,
                         infix_store_target_size + store_size + infix_size_ * current_pos,
-                        infix_size_);
+                        infix_size_, infix_store_target_size + store_size
+                    + infix_size_ * (current_runend_pos + 1));
                 const uint32_t mask_size = lowbit_pos(infix_to_get_longest_match.infix_) + 1;
                 const uint32_t key_start_bit = original_key_start_bit + infix_size_ - mask_size;
                 remove &= infix_to_get_longest_match.GetLongestMatch(original_key, key_start_bit, infix_size_) >= 0;
@@ -4806,7 +4940,8 @@ inline void Diva<diva_type, payload_type>::DeleteRawFromInfixStore(InfixStore &s
             if (SlotHasTrie(store, current_pos, current_runend_pos)) {
                 const Infix infix_to_skip(store.ptr + num_metadata_offset_words,
                         infix_store_target_size + store_size + infix_size_ * current_pos,
-                        infix_size_);
+                        infix_size_, infix_store_target_size + store_size
+                    + infix_size_ * (current_runend_pos + 1));
                 current_pos += infix_to_skip.GetNumSlots(infix_size_);
             }
             else 
@@ -4896,7 +5031,8 @@ inline void Diva<diva_type, payload_type>::DeleteRawFromInfixStore(InfixStore &s
         if ((slot_to_remove & 1) && SlotHasTrie(store, to_remove, runend_pos)) {
             Infix infix_to_delete_from(store.ptr + num_metadata_offset_words,
                     infix_store_target_size + store_size + infix_size_ * to_remove,
-                    infix_size_);
+                    infix_size_, infix_store_target_size + store_size
+                    + infix_size_ * (runend_pos + 1));
             deleted_count = infix_to_delete_from.GetNumSlots(infix_size_);
             const uint32_t mask_size = lowbit_pos(infix_to_delete_from.infix_) + 1;
             const uint32_t key_start_bit = original_key_start_bit + infix_size_ - mask_size;
@@ -5352,7 +5488,8 @@ inline int32_t Diva<diva_type, payload_type>::GetLongestMatchingInfixSize(const 
                 if (SlotHasTrie(store, i, runend_pos)) {
                     const Infix infix_to_query(store.ptr + num_metadata_offset_words,
                             infix_store_target_size + store_size + infix_size_ * i,
-                            infix_size_);
+                            infix_size_, infix_store_target_size + store_size
+                    + infix_size_ * (runend_pos + 1));
                     const uint32_t mask_size = lowbit_pos(infix_to_query.infix_) + 1;
                     const uint32_t key_start_bit = original_key_start_bit + infix_size_ - mask_size;
                     const int32_t trie_match_size = infix_to_query.GetLongestMatch(original_key,
@@ -5425,8 +5562,11 @@ inline bool Diva<diva_type, payload_type>::RangeQueryInfixStore(InfixStore &stor
                     if (SlotHasTrie(store, runstart_pos, runend_pos)) {
                         const Infix infix_to_query(store.ptr + num_metadata_offset_words,
                                 infix_store_target_size + store_size + infix_size_ * runstart_pos,
-                                infix_size_);
+                                infix_size_, infix_store_target_size + store_size
+                    + infix_size_ * (runend_pos + 1));
                         const uint32_t mask_size = lowbit_pos(infix_to_query.infix_) + 1;
+                        if ((current_slot | BITMASK(mask_size)) < (r_explicit_part | BITMASK(mask_size)))
+                            return true;
                         const uint8_t zero_key[1] = {0};
                         if (infix_to_query.QueryTrie({zero_key, 1},
                                     original_r_key,
@@ -5449,20 +5589,23 @@ inline bool Diva<diva_type, payload_type>::RangeQueryInfixStore(InfixStore &stor
             const int32_t runstart_pos = std::max<int32_t>(rank ? SelectRunends(store, rank - 1) : -1,
                                                            FindEmptySlotBefore(store, runend_pos)) + 1;
             if constexpr (diva_type == DivaType::BinaryTrie) {
-                for (int32_t pos = runstart_pos; pos < runend_pos; pos++) {
+                for (int32_t pos = runstart_pos; pos <= runend_pos; pos++) {
                     const uint64_t current_slot = GetSlot(store, pos);
                     const uint64_t current_slot_r = current_slot | (current_slot - 1);
                     if (SlotHasTrie(store, pos, runend_pos)) {
                         const Infix infix(store.ptr + num_metadata_offset_words,
                                 infix_store_target_size + store_size + infix_size_ * pos,
-                                infix_size_);
+                                infix_size_, infix_store_target_size + store_size
+                    + infix_size_ * (runend_pos + 1));
                         if (current_slot_r >= l_explicit_part) {
                                 const uint32_t mask_size = lowbit_pos(infix.infix_) + 1;
+                                if ((l_explicit_part | BITMASK(mask_size)) < (current_slot | BITMASK(mask_size)))
+                                    return true;
                                 const uint32_t one_key_max_len = (original_key_start_bit + (infix.GetNumSlots(infix_size_) + 1) * infix_size_ + 7) / 8;
                                 uint8_t one_key[one_key_max_len];
                                 memset(one_key, 0xFF, one_key_max_len);
                                 if (infix.QueryTrie(original_l_key, 
-                                            {one_key, one_key_max_len},
+                                            {one_key, 8 * one_key_max_len},
                                             original_key_start_bit + infix_size_ - mask_size,
                                             infix_size_))
                                     return true;
@@ -5502,22 +5645,23 @@ inline bool Diva<diva_type, payload_type>::RangeQueryInfixStore(InfixStore &stor
             else if (SlotHasTrie(store, i, runend_pos)) {
                 const Infix infix(store.ptr + num_metadata_offset_words,
                         infix_store_target_size + store_size + infix_size_ * i,
-                        infix_size_);
+                        infix_size_, infix_store_target_size + store_size
+                    + infix_size_ * (runend_pos + 1));
                 if (current_slot_r >= l_explicit_part && current_slot_l <= r_explicit_part - 1) {
                     const uint32_t max_key_len = (original_key_start_bit + infix_size_
-                            + infix.num_trie_bits_ + infix.num_suffix_bits_) / 8;
+                            + infix.num_trie_bits_ + infix.num_suffix_bits_ + 7) / 8 + 1;
                     const uint32_t mask_size = lowbit_pos(infix.infix_) + 1;
                     uint8_t zeros[max_key_len];
                     memset(zeros, 0x00, max_key_len);
                     InfiniteByteString trie_l_key = 
                         (l_explicit_part | BITMASK(mask_size)) < (current_slot | BITMASK(mask_size)) 
-                            ? InfiniteByteString(zeros, max_key_len) : original_l_key;
+                            ? InfiniteByteString(zeros, 8 * max_key_len) : original_l_key;
 
                     uint8_t ones[max_key_len];
                     memset(ones, 0xFF, max_key_len);
                     InfiniteByteString trie_r_key = 
                         (current_slot | BITMASK(mask_size)) < (r_explicit_part | BITMASK(mask_size)) 
-                            ? InfiniteByteString(ones, max_key_len) : original_r_key;
+                            ? InfiniteByteString(ones, 8 * max_key_len) : original_r_key;
 
                     if (infix.QueryTrie(trie_l_key, trie_r_key,
                                 original_key_start_bit + infix_size_ - mask_size,
@@ -5561,19 +5705,20 @@ inline bool Diva<diva_type, payload_type>::PointQueryInfixStore(InfixStore &stor
             const uint64_t slot_value = GetSlot(store, i);
             const uint64_t mask = ((slot_value & (-slot_value)) << 1) - 1;
             const uint32_t mask_size = lowbit_pos(slot_value) + 1;
-            if ((explicit_part | mask) == (slot_value | mask)) {
-                if (SlotHasTrie(store, i, runend_pos)) {
-                    const Infix infix_to_query(store.ptr + num_metadata_offset_words,
-                            infix_store_target_size + scaled_sizes_[size_grade] + infix_size_ * i, infix_size_);
+            if (SlotHasTrie(store, i, runend_pos)) {
+                const Infix infix_to_query(store.ptr + num_metadata_offset_words,
+                        infix_store_target_size + scaled_sizes_[size_grade] + infix_size_ * i, infix_size_, infix_store_target_size + scaled_sizes_[size_grade]
+                    + infix_size_ * (runend_pos + 1));
+                if ((explicit_part | mask) == (slot_value | mask)) {
                     const uint32_t key_start_bit = original_key_start_bit + infix_size_ - mask_size;
                     if (infix_to_query.QueryTrie(original_key, original_key, key_start_bit, infix_size_))
                         return true;
-                    i += infix_to_query.GetNumSlots(infix_size_) - 1;
                 }
-                else 
-                    return true;
+                i += infix_to_query.GetNumSlots(infix_size_) - 1;
             }
-            else if ((slot_value & (slot_value - 1)) > explicit_part - 1)
+            else if ((explicit_part | mask) == (slot_value | mask))
+                return true;
+            if ((slot_value & (slot_value - 1)) > explicit_part - 1)
                 break;
         }
     }
@@ -5680,6 +5825,8 @@ inline void Diva<diva_type, payload_type>::ResizeInfixStore(InfixStore &store, c
         assert(store_popcnts[0] == popcnts[0]);
         assert(store_popcnts[1] == popcnts[1]);
     }
+
+    GetInfixVector(store);
 #endif // DEBUG
 }
 
@@ -5797,11 +5944,13 @@ inline void Diva<diva_type, payload_type>::LoadVectorToInfixStore(InfixStore &st
     const uint64_t implicit_scalar = implicit_scalars_[total_implicit - infix_store_target_size / 2];
     if (zero_out)
         store.Reset(total_size, infix_size_, payload_size_);
+    if (vec.empty())
+        return;
 
     // Make sure everything is in increasing order
 #ifdef DEBUG
     for (int32_t i = 1; i < vec.size(); i++)
-        assert(vec[i - 1] < vec[i]);
+        assert(vec[i - 1] <= vec[i]);
     for (int32_t i = 0; i < vec.size(); i++)
         assert((vec[i].infix_ >> infix_size_) < total_implicit);
 #endif // DEBUG
@@ -5860,6 +6009,28 @@ inline void Diva<diva_type, payload_type>::LoadVectorToInfixStore(InfixStore &st
         set_bitmap_bit(runends, r[i] - 1);
     }
     UpdatePopcnts(store);
+
+#ifdef DEBUG
+    {
+        const uint32_t *store_popcnts = reinterpret_cast<const uint32_t *>(store.ptr);
+        const uint64_t *occupieds = store.ptr + num_metadata_offset_words;
+        const uint64_t *runends = store.ptr + num_metadata_offset_words + infix_store_target_size / 64;
+        uint32_t occupied_count = 0, runend_count = 0, popcnts[2] = {};
+        for (int32_t i = 0; i < infix_store_target_size / 64; i++) {
+            if (i < infix_store_target_size / 128)
+                popcnts[0] += __builtin_popcountll(occupieds[i]);
+            occupied_count += __builtin_popcountll(occupieds[i]);
+        }
+        for (int32_t i = 0; i < scaled_sizes_[size_grade]; i++) {
+            if (i < infix_store_target_size / 2)
+                popcnts[1] += get_bitmap_bit(runends, i);
+            runend_count += get_bitmap_bit(runends, i);
+        }
+        assert(occupied_count == runend_count);
+        assert(store_popcnts[0] == popcnts[0]);
+        assert(store_popcnts[1] == popcnts[1]);
+    }
+#endif // DEBUG
 }
 
 
@@ -5959,7 +6130,8 @@ Diva<diva_type, payload_type>::GetInfixVector(const InfixStore &store, uint64_t 
                 if (SlotHasTrie(store, i, runend_pos)) {
                     res.back() = Infix(store.ptr + num_metadata_offset_words, 
                                        infix_store_target_size + scaled_sizes_[size_grade] + infix_size_ * i,
-                                       infix_size_);
+                                       infix_size_, infix_store_target_size + scaled_sizes_[size_grade]
+                    + infix_size_ * (runend_pos + 1));
                     res.back().infix_ |= (implicit_part << infix_size_);
                     i += res.back().GetNumSlots(infix_size_) - 1;
                 }
@@ -5977,6 +6149,11 @@ Diva<diva_type, payload_type>::GetInfixVector(const InfixStore &store, uint64_t 
             runend_pos = NextRunend(store, runend_pos);
         }
     }
+
+#ifdef DEBUG
+    for (int32_t i = 1; i < res.size(); i++)
+        assert(res[i - 1] <= res[i]);
+#endif // DEBUG
 
     return std::move(res);
 }
@@ -6069,6 +6246,7 @@ inline typename Diva<diva_type, payload_type>::Iterator& Diva<diva_type, payload
     infixes_ = other.infixes_;
     bit_counts_ = other.bit_counts_;
     payloads_ = other.payloads_;
+    trie_keys_ = other.trie_keys_;
     ind_ = other.ind_;
     should_remove_ = other.should_remove_;
     first_store_to_fetched_and_delete_ = other.first_store_to_fetched_and_delete_;
@@ -6088,6 +6266,7 @@ inline Diva<diva_type, payload_type>::Iterator::Iterator(const Iterator& other):
         infixes_(other.infixes_),
         bit_counts_(other.bit_counts_),
         payloads_(other.payloads_),
+        trie_keys_(other.trie_keys_),
         ind_(other.ind_),
         should_remove_(other.should_remove_),
         first_store_to_fetched_and_delete_(other.first_store_to_fetched_and_delete_){
@@ -6168,6 +6347,19 @@ inline std::pair<typename Diva<diva_type, payload_type>::Iterator::KeyType, uint
             current_key_contents_[bit_pos / 8] |= infix & 0xFF;
             infix >>= 8;
             bit_pos += 8 - bit_pos % 8;
+        }
+        if constexpr (diva_type == DivaType::BinaryTrie) {
+            if (ind_ < trie_keys_.size()) {
+                const uint32_t trie_start = shared_ + ignore_ + implicit_ + explicit_part_length;
+                for (uint32_t i = trie_start; i < bit_counts_[ind_]; i++) {
+                    const uint32_t j = i - trie_start;
+                    const uint8_t mask = 1U << (7 - i % 8);
+                    if ((static_cast<uint8_t>(trie_keys_[ind_][j / 8]) >> (7 - j % 8)) & 1)
+                        current_key_contents_[i / 8] |= mask;
+                    else
+                        current_key_contents_[i / 8] &= ~mask;
+                }
+            }
         }
     }
     else 
@@ -6269,6 +6461,7 @@ inline void Diva<diva_type, payload_type>::Iterator::Fetch() {
     infixes_.reserve(64);
     bit_counts_.clear();
     bit_counts_.reserve(64);
+    trie_keys_.clear();
     if constexpr (payload_type == PayloadType::FixedLength) {
         payloads_.clear();
         payloads_.reserve(2 * filter_->payload_size_);
@@ -6384,6 +6577,30 @@ IteratorRefetchLowerUpperBounds:
 #endif // DEBUG
         const uint64_t slot_l = slot_value & (slot_value - 1);
         const uint64_t slot_r = slot_value | (slot_value - 1);
+        if constexpr (diva_type == DivaType::BinaryTrie) {
+            if (slot_value == 0)
+                continue;
+            if (filter_->SlotHasTrie(infix_store, pos, runend_pos)) {
+                const Infix infix(infix_store.ptr + num_metadata_offset_words,
+                                  infix_store_target_size + filter_->scaled_sizes_[infix_store.GetSizeGrade()]
+                                      + filter_->infix_size_ * pos,
+                                  filter_->infix_size_,
+                                  infix_store_target_size + filter_->scaled_sizes_[infix_store.GetSizeGrade()]
+                                      + filter_->infix_size_ * (runend_pos + 1));
+                if (slot_r >= explicit_part_l && slot_l <= explicit_part_r) {
+                    const uint32_t explicit_part_length = filter_->infix_size_ - lowbit_pos(slot_value) - 1;
+                    auto [group_keys, group_key_contents] = infix.GetStrings(filter_->infix_size_);
+                    for (const InfiniteByteString& key : group_keys) {
+                        infixes_.push_back((recovered_implicit << filter_->infix_size_) | slot_value);
+                        bit_counts_.push_back(shared + ignore + implicit_size + explicit_part_length + key.length);
+                        trie_keys_.resize(infixes_.size() - 1);
+                        trie_keys_.emplace_back(reinterpret_cast<const char *>(key.str), (key.length + 7) / 8);
+                    }
+                }
+                pos += infix.GetNumSlots(filter_->infix_size_) - 1;
+                continue;
+            }
+        }
         if (slot_r >= explicit_part_l && slot_l <= explicit_part_r) {
             const uint32_t explicit_part_length = filter_->infix_size_ - lowbit_pos(slot_value) - 1;
 #ifdef DEBUG
@@ -6576,8 +6793,9 @@ inline bool Diva<diva_type, payload_type>::Iterator::IsValid() const {
 template <DivaType diva_type, PayloadType payload_type>
 inline Diva<diva_type, payload_type>::Infix::Infix(uint64_t *ptr, 
                                                    uint32_t bit_pos,
-                                                   uint32_t slot_size) {
-    DeserializeFromPtr(ptr, bit_pos, slot_size);
+                                                   uint32_t slot_size,
+                                                   uint32_t max_bit_pos) {
+    DeserializeFromPtr(ptr, bit_pos, slot_size, max_bit_pos);
 }
 
 template <DivaType diva_type, PayloadType payload_type>
@@ -6751,6 +6969,9 @@ inline void Diva<diva_type, payload_type>::Infix::AddSuffixToTrie(const Infinite
                                                                   uint32_t actual_suffix_len) {
     assert(!trie_.empty());
     const uint32_t num_bits_to_add = suffix_bit_count - suffix_bit_pos;
+#ifdef DEBUG
+    assert(num_bits_to_add < 1e6);
+#endif // DEBUG
     uint32_t added_bit_count = 0;   // PERF: Computing using a loop to avoid division
     uint32_t part_len = actual_suffix_len, num_iters = 0;
     for (uint32_t bits_covered = 0; bits_covered < num_bits_to_add; ) {
@@ -6847,7 +7068,7 @@ inline uint32_t Diva<diva_type, payload_type>::Infix::GetSharedPrefixLen(const I
     uint64_t read_1, read_2;
     uint32_t delta, num_bits_to_copy;
     do {
-        num_bits_to_copy = std::min(64U, bit_count_2 - bit_pos_2);
+        num_bits_to_copy = std::min(56U, bit_count_2 - bit_pos_2);
         read_1 = key_1.BitsAtBitLength(bit_pos_1, num_bits_to_copy);
         read_2 = 0;
         write_bits_from_string_to_bitmap(&read_2, 0,
@@ -6861,6 +7082,11 @@ inline uint32_t Diva<diva_type, payload_type>::Infix::GetSharedPrefixLen(const I
     return res;
 }
 
+
+static uint32_t stats_total_trie_count = 0;
+static uint64_t stats_total_trie_size = 0;
+static uint32_t stats_total_trie_key_count = 0;
+static uint32_t stats_total_binary_length_tries_count = 0;
 
 template <DivaType diva_type, PayloadType payload_type>
 inline void Diva<diva_type, payload_type>::Infix::BuildTrieAndSuffixes(const InfiniteByteString *keys,
@@ -6898,6 +7124,9 @@ inline void Diva<diva_type, payload_type>::Infix::BuildTrieAndSuffixes(const Inf
     suffix_offsets.reserve(key_count);
     BuildTrieRecurse(keys, key_count, key_start_bit, slot_size, store_full_keys, pad_short_keys, suffix_offsets);
 
+    stats_total_trie_size += num_trie_bits_;
+    stats_total_trie_key_count += key_count;
+
     // Setup suffixes
     const uint32_t actual_suffix_len = GetActualSuffixLen(slot_size);
     const uint32_t actual_used_bits_in_slot = actual_suffix_len - 1 - (actual_suffix_len > 1);
@@ -6921,8 +7150,15 @@ inline void Diva<diva_type, payload_type>::Infix::BuildTrieAndSuffixes(const Inf
                     suffix_offsets[i], slot_size, actual_suffix_len);
         }
     }
+
+    stats_total_binary_length_tries_count += HasPrefixKeys();
+    stats_total_trie_count++;
 }
 
+
+static uint64_t stats_total_trie_depths = 0;
+static uint64_t stats_total_path_lens = 0;
+static uint32_t stats_build_trie_recurse_cur_depth = 0;
 
 template <DivaType diva_type, PayloadType payload_type>
 inline void Diva<diva_type, payload_type>::Infix::BuildTrieRecurse(const InfiniteByteString *keys,
@@ -6936,6 +7172,7 @@ inline void Diva<diva_type, payload_type>::Infix::BuildTrieRecurse(const Infinit
         AddBitsToTrie(1, 1);
         suffix_offsets.push_back(key_start_bit);
         num_suffixes_++;
+        stats_total_trie_depths += stats_build_trie_recurse_cur_depth;
         return;
     }
 
@@ -6952,6 +7189,9 @@ inline void Diva<diva_type, payload_type>::Infix::BuildTrieRecurse(const Infinit
             : (keys[i].GetBitBitLength(key_start_bit + shared_prefix_bits) ? i : split_pos);
     }
     assert(prefix_key_count == 0 || HasPrefixKeys());
+
+    stats_build_trie_recurse_cur_depth += shared_prefix_bits + 1;
+    stats_total_path_lens += shared_prefix_bits;
 
     const uint32_t new_start_bit = key_start_bit + shared_prefix_bits + 1 - (prefix_key_count > 1);
     if (HasPrefixKeys()) {
@@ -6993,6 +7233,8 @@ inline void Diva<diva_type, payload_type>::Infix::BuildTrieRecurse(const Infinit
         BuildTrieRecurse(keys + split_pos, key_count - split_pos, new_start_bit,
                          slot_size, store_full_keys, pad_short_keys, suffix_offsets);
     }
+
+    stats_build_trie_recurse_cur_depth -= (shared_prefix_bits + 1);
 }
 
 
@@ -7012,7 +7254,7 @@ inline uint32_t Diva<diva_type, payload_type>::Infix::GetActualSuffixLen(uint32_
 #elif ACTUAL_SUFFIX_LEN_MODE == 1   // EnWiki dataset
     return std::max<int32_t>(actual_suffix_len, slot_size / 2 + 0);
 #elif ACTUAL_SUFFIX_LEN_MODE == 2   // Emails dataset
-    return std::max<int32_t>(actual_suffix_len, slot_size / 2 + (slot_size - 10) * 2 / 3);
+    return std::max<int32_t>(actual_suffix_len, slot_size / 2 - slot_size / 10);
 #else                               // Quotes dataset
     return std::max<int32_t>(actual_suffix_len, slot_size / 2 - 3);
 #endif
@@ -7128,7 +7370,8 @@ QueryTrieDivergedPathRetry:
         if (it.depth_branch_.empty())
             break;
         auto [depth, children] = it.depth_branch_.back();
-        if (last_depth >= depth)
+        const bool revisit_diverge_node = second_path && depth == diverge_depth;
+        if (!revisit_diverge_node && last_depth >= depth)
             last_depth = it.depth_branch_[it.depth_branch_.size() - 2].first;
 
         bool l_key_dont_care = l_key_dont_care_depth <= depth || second_path;
@@ -7136,7 +7379,7 @@ QueryTrieDivergedPathRetry:
         
         // Compare l_key to path, or ignore
         const int32_t current_str_bit_pos = key_start_bit + last_depth + 1;
-        const uint32_t compare_len = depth - last_depth - 1;
+        const uint32_t compare_len = revisit_diverge_node ? 0 : depth - last_depth - 1;
         const uint32_t compare_len_l = std::min<int32_t>(compare_len,
                         std::max<int32_t>(0, l_key.length - last_depth));
         const int32_t compare_l = l_key_dont_care ? 0
@@ -7156,6 +7399,7 @@ QueryTrieDivergedPathRetry:
                     return true;
                 else if (it.depth_branch_.back().first == diverge_depth) {
                     second_path = true;
+                    last_depth = diverge_depth;
                     if (it.AtLeaf())
                         break;
                     continue;
@@ -7171,7 +7415,7 @@ QueryTrieDivergedPathRetry:
                 : CompareStringToBitmap(it.buf_, it.bit_pos_ - compare_len_r,
                         r_key, current_str_bit_pos, 
                         compare_len_r);
-        if (compare_len_r < compare_len) {
+        if (!r_key_dont_care && compare_r == 0 && compare_len_r < compare_len) {
             uint8_t zeros[compare_len / 8 + 2] = {};
             compare_r = CompareStringToBitmap(it.buf_, it.bit_pos_ - compare_len, 
                                               {zeros, compare_len / 8 + 2}, 0, 
@@ -7211,8 +7455,8 @@ QueryTrieDivergedPathRetry:
 QueryTrieAfterLoop:
     assert(it.depth_branch_.empty() || it.depth_branch_.back().first >= 0);
     uint32_t depth = (it.depth_branch_.empty() ? -1 : it.depth_branch_.back().first) + 1;
-    const bool l_key_dont_care = l_key_dont_care_depth <= depth || (diverge_depth <= depth && second_path);
-    const bool r_key_dont_care = r_key_dont_care_depth <= depth || (diverge_depth <= depth && !second_path);
+    bool l_key_dont_care = l_key_dont_care_depth <= depth || (diverge_depth <= depth && second_path);
+    bool r_key_dont_care = r_key_dont_care_depth <= depth || (diverge_depth <= depth && !second_path);
     const uint32_t suffix_rank = it.num_keys_read_;
     const uint32_t actual_suffix_len = GetActualSuffixLen(slot_size);
     uint32_t suffix_bit_pos = GetSuffixBitPos(suffix_rank, slot_size);
@@ -7227,35 +7471,46 @@ QueryTrieAfterLoop:
         return true;
     uint32_t valid_len = highbit_pos(suffix);
     uint64_t valid_mask = BITMASK(valid_len);
-    const bool check_l = l_key_dont_care 
-        || (suffix & valid_mask) < (l_key.BitsAtBitLength(key_start_bit + depth, valid_len));
-    const bool check_r = r_key_dont_care 
-        || (suffix & valid_mask) > (r_key.BitsAtBitLength(key_start_bit + depth, valid_len));
+    const bool check_l = !l_key_dont_care 
+        && (suffix & valid_mask) < (l_key.BitsAtBitLength(key_start_bit + depth, valid_len));
+    const bool check_r = !r_key_dont_care 
+        && (suffix & valid_mask) > (r_key.BitsAtBitLength(key_start_bit + depth, valid_len));
     if (check_l || check_r) {
         if (diverge_depth < depth && !second_path) {    // Still have to check the key on the other path
             second_path = true;
+            last_depth = diverge_depth;
             goto QueryTrieDivergedPathRetry;
         }
         return false;
     }
+    l_key_dont_care |= (suffix & valid_mask) > (l_key.BitsAtBitLength(key_start_bit + depth, valid_len));
+    r_key_dont_care |= (suffix & valid_mask) < (r_key.BitsAtBitLength(key_start_bit + depth, valid_len));
+    if (l_key_dont_care && r_key_dont_care)
+        return true;
     depth += valid_len;
     if (suffix >> (actual_suffix_len - 1)) {    // Have more suffixes to consider
         do {
             suffix = read_data_from_bitmap(trie_suffixes_.data(), suffix_bit_pos,
                     suffix_read_buf, suffix_read_buf_filled_bits,
-                    actual_suffix_len);
+                    slot_size);
             valid_len = highbit_pos(suffix);
-            const bool check_l = l_key_dont_care 
-                || (suffix & valid_mask) < l_key.BitsAtBitLength(key_start_bit + depth, valid_len);
-            const bool check_r = r_key_dont_care 
-                || (suffix & valid_mask) > r_key.BitsAtBitLength(key_start_bit + depth, valid_len);
+            valid_mask = BITMASK(valid_len);
+            const bool check_l = !l_key_dont_care 
+                && (suffix & valid_mask) < l_key.BitsAtBitLength(key_start_bit + depth, valid_len);
+            const bool check_r = !r_key_dont_care 
+                && (suffix & valid_mask) > r_key.BitsAtBitLength(key_start_bit + depth, valid_len);
             if (check_l || check_r) {
                 if (diverge_depth < depth && !second_path) {    // Still have to check the key on the other path
                     second_path = true;
+                    last_depth = diverge_depth;
                     goto QueryTrieDivergedPathRetry;
                 }
                 return false;
             }
+            l_key_dont_care |= (suffix & valid_mask) > (l_key.BitsAtBitLength(key_start_bit + depth, valid_len));
+            r_key_dont_care |= (suffix & valid_mask) < (r_key.BitsAtBitLength(key_start_bit + depth, valid_len));
+            if (l_key_dont_care && r_key_dont_care)
+                return true;
             depth += valid_len;
         } while (suffix >> (slot_size - 1));
     }
@@ -7267,7 +7522,7 @@ template <DivaType diva_type, PayloadType payload_type>
 inline void Diva<diva_type, payload_type>::Infix::AdjustActualSuffixLen(uint32_t old_actual_suffix_len,
                                                                         uint32_t new_actual_suffix_len,
                                                                         uint32_t slot_size) {
-    uint8_t suffix_str[sizeof(trie_suffixes_[0]) * trie_suffixes_.size()];
+    uint8_t suffix_str[sizeof(trie_suffixes_[0]) * trie_suffixes_.size() + 8];
     uint32_t old_suffixes_bit_pos = 0;
     Infix res;
     res.trie_.push_back(0);  // Just to keep `AddSuffixToTrie` from complaining
@@ -7294,10 +7549,8 @@ inline void Diva<diva_type, payload_type>::Infix::SwitchTrieEncoding(bool has_pr
         SetHasPrefixKeys(has_prefix_keys);
         const uint32_t actual_suffix_len = num_suffix_bits_;
         const uint32_t new_actual_suffix_len = std::max(slot_size - 1, 1U);
-        if (actual_suffix_len != new_actual_suffix_len) {
-            num_suffix_bits_ = new_actual_suffix_len;
-            trie_suffixes_[0] = new_actual_suffix_len == 1 ? 0 : trie_suffixes_[0];
-        }
+        if (actual_suffix_len != new_actual_suffix_len)
+            AdjustActualSuffixLen(actual_suffix_len, new_actual_suffix_len, slot_size);
         return;
     }
 
@@ -7380,10 +7633,10 @@ inline void Diva<diva_type, payload_type>::Infix::InsertTrie(const InfiniteByteS
                                                           compare_len);
             if (compare != 0) {         // Create diverging path
                 found_exact_match = false;
-                uint8_t path[(path_len + 7) / 8];
-                memset(path, 0, (path_len + 7) / 8);
+                uint64_t path[(path_len + 63) / 64];
+                memset(path, 0, sizeof(path));
                 copy_bitmap_to_bitmap(trie_.data(), it.bit_pos_ - path_len,
-                                      path, 0, 
+                                      path, 0,
                                       path_len);
 
                 const uint32_t branch_pos = std::abs(compare) - 1;
@@ -7404,6 +7657,12 @@ inline void Diva<diva_type, payload_type>::Infix::InsertTrie(const InfiniteByteS
 
                 const uint32_t added_bit_count = meta_offset_1 + meta_offset_2 - old_meta_offset;
                 AddBitsToTrie(nullptr, added_bit_count, 0);
+
+                // The right-shift below moves the whole tail (incl. trailing zeros) right by
+                // `meta_offset_2 + path_len_2 + ...`, so the buffer must reach that destination.
+                const uint32_t rshift_max_bit = num_trie_bits_ + meta_offset_2 + path_len_2 + 8;
+                if ((rshift_max_bit + 63) / 64 > trie_.size())
+                    trie_.resize((rshift_max_bit + 63) / 64);
 
                 uint32_t write_pos = last_bit_pos;
                 shift_bitmap_left(trie_.data(),
@@ -7508,8 +7767,13 @@ InsertTrieAfterLoop:
 
     // Check if suffixes match
     uint32_t suffix_bit_pos = GetSuffixBitPos(it.num_keys_read_, slot_size, actual_suffix_len_backup);
-    auto [suffix_len, suffix_len_with_meta] =
-        GetSuffixLength(suffix_bit_pos, slot_size, actual_suffix_len_backup);
+    uint32_t suffix_len = 0, suffix_len_with_meta = 0;
+    if (suffix_bit_pos < num_suffix_bits_) {
+        auto [len, len_with_meta] =
+            GetSuffixLength(suffix_bit_pos, slot_size, actual_suffix_len_backup);
+        suffix_len = len;
+        suffix_len_with_meta = len_with_meta;
+    }
     uint8_t suffix_contents[suffix_len / 8 + 8];
     memset(suffix_contents, 0, suffix_len / 8 + 8);
     const InfiniteByteString suffix = {suffix_contents, suffix_len};
@@ -7519,8 +7783,8 @@ InsertTrieAfterLoop:
         GetSuffixString(suffix_bit_pos, slot_size,
                 suffix_contents, 0,
                 actual_suffix_len_backup);
-        for (uint32_t i = 0; i < suffix_len; i += 64) {
-            const uint32_t bits_to_compare = std::min(64U, suffix_len - i);
+        for (uint32_t i = 0; i < suffix_len; i += 56) {
+            const uint32_t bits_to_compare = std::min(56U, suffix_len - i);
             const uint64_t read_key = key.BitsAtBitLength(key_start_bit + depth + i,
                                                           bits_to_compare);
             const uint64_t read_suffix = suffix.BitsAtBitLength(i, bits_to_compare);
@@ -7543,11 +7807,12 @@ InsertTrieAfterLoop:
         else
             meta_offset = suffix_mismatch_pos + 2;
         const uint32_t shamt = meta_offset + suffix_mismatch_pos + 1;
+        const uint32_t old_num_trie_bits = num_trie_bits_;
         AddBitsToTrie(nullptr, shamt, 0);
         uint32_t write_pos = it.bit_pos_;
         shift_bitmap_right(trie_.data(),
                            write_pos,
-                           num_trie_bits_ - 1,
+                           old_num_trie_bits - 1,
                            shamt);
         if (has_prefix_keys) {
             write_varlen_counter_to_bitmap(trie_.data(), write_pos,
@@ -7571,7 +7836,7 @@ InsertTrieAfterLoop:
         const uint32_t suffix_bits_written = WriteSuffixToSuffixes(suffix, suffix_len, suffix_mismatch_pos + 1, 
                 suffix_bit_pos, actual_suffix_len_backup, slot_size);
         shift_bitmap_left(trie_suffixes_.data(),
-                          suffix_bit_pos + suffix_bits_written, num_suffix_bits_ - 1,
+                          suffix_bit_pos + suffix_len_with_meta, num_suffix_bits_ - 1,
                           suffix_len_with_meta - suffix_bits_written);
         num_suffix_bits_ -= suffix_len_with_meta - suffix_bits_written;
         if (suffix_diff_bit)
@@ -7589,10 +7854,11 @@ InsertTrieAfterLoop:
             const uint32_t meta_offset_1 = GetCounterDigitCount(suffix_len + 1) 
                                             * (varlen_counter_encoding_fragment_length + 1) + 1;
             const uint32_t meta_offset_2 = varlen_counter_encoding_fragment_length + 4;
+            const uint32_t old_num_trie_bits = num_trie_bits_;
             AddBitsToTrie(nullptr, meta_offset_1 + meta_offset_2 + suffix_len, 0);
             uint32_t write_pos = it.bit_pos_;
             shift_bitmap_right(trie_.data(),
-                               write_pos, num_trie_bits_ - 1,
+                               write_pos, old_num_trie_bits - 1,
                                meta_offset_1 + meta_offset_2 + suffix_len);
             write_varlen_counter_to_bitmap(trie_.data(), write_pos,
                     suffix_len + 1, varlen_counter_encoding_fragment_length);
@@ -7735,6 +8001,8 @@ Diva<diva_type, payload_type>::Infix::GetStrings(uint32_t slot_size) const {
             last_depth = depth;
             depth = it.depth_branch_.back().first;
             children = it.depth_branch_.back().second;
+            current_string[depth / 8] &= ~BITMASK(8 - depth % 8);
+            current_string[depth / 8] |= ((children & -children) - 1) << (7 - depth % 8);
         }
         if (it.AtLeaf()) {
             const auto [suffix_len, suffix_len_with_meta] =
@@ -7743,7 +8011,8 @@ Diva<diva_type, payload_type>::Infix::GetStrings(uint32_t slot_size) const {
             const uint32_t current_string_byte_len = (depth + 1 + suffix_len + 7) / 8;
             res_contents.resize(old_res_contents_size + current_string_byte_len);
             memcpy(res_contents.data() + old_res_contents_size, current_string.data(), current_string.size());
-            res_contents[old_res_contents_size + depth / 8] |= ((children & -children) - 1) << (7 - depth % 8);
+            if (depth != -1)
+                res_contents[old_res_contents_size + depth / 8] |= ((children & -children) - 1) << (7 - depth % 8);
             GetSuffixString(suffix_bit_pos, slot_size, res_contents.data() + old_res_contents_size, depth + 1);
             res.emplace_back(reinterpret_cast<const uint8_t *>(old_res_contents_size), depth + 1 + suffix_len);
             suffix_bit_pos += suffix_len_with_meta;
@@ -7792,10 +8061,10 @@ int32_t Diva<diva_type, payload_type>::Infix::GetLongestMatch(const InfiniteByte
             depth = it.depth_branch_.back().first;
             children = it.depth_branch_.back().second;
         }
+        if (((children >> key.GetBitBitLength(key_start_bit + depth)) & 1) == 0)
+            return res;
         if ((children & 1) == 1 && key.GetBitBitLength(key_start_bit + depth) == 1)
             it.SkipSubtree(has_prefix_keys);
-        else if (((children >> key.GetBitBitLength(key_start_bit + depth)) & 1) == 0)
-            return res;
         if (it.AtLeaf())
             break;
         last_depth = depth;
@@ -7814,8 +8083,8 @@ GetLongestMatchAfterLoop:
     GetSuffixString(suffix_bit_pos, slot_size,
                     suffix_contents, 0,
                     actual_suffix_len_backup);
-    for (uint32_t i = 0; i < suffix_len; i += 64) {
-        const uint32_t bits_to_compare = std::min(64U, suffix_len - i);
+    for (uint32_t i = 0; i < suffix_len; i += 56) {
+        const uint32_t bits_to_compare = std::min(56U, suffix_len - i);
         const uint64_t read_key = key.BitsAtBitLength(key_start_bit + depth + i,
                                                       bits_to_compare);
         const uint64_t read_suffix = suffix.BitsAtBitLength(i, bits_to_compare);
@@ -7897,8 +8166,8 @@ AdaptTrieAfterLoop:
                         suffix_contents, 0,
                         actual_suffix_len_backup);
         suffix_match = true;
-        for (uint32_t i = 0; i < suffix_len; i += 64) {
-            const uint32_t bits_to_compare = std::min(64U, suffix_len - i);
+        for (uint32_t i = 0; i < suffix_len; i += 56) {
+            const uint32_t bits_to_compare = std::min(56U, suffix_len - i);
             const uint64_t read_key = key.BitsAtBitLength(key_start_bit + depth + i,
                                                           bits_to_compare);
             const uint64_t read_suffix = suffix.BitsAtBitLength(i, bits_to_compare);
@@ -7951,7 +8220,7 @@ AdaptTrieAfterLoop:
                 memset(trie_suffixes_.data() + old_size, 0, size_diff);
             }
             shift_bitmap_right(trie_suffixes_.data(),
-                    suffix_bit_pos + encoding_bit_offset, num_suffix_bits_,
+                    suffix_bit_pos + encoding_bit_offset, num_suffix_bits_ - 1,
                     added_bit_count);
             copy_bitmap_to_bitmap(encoded_suffix, 0,
                     trie_suffixes_.data(), suffix_bit_pos + encoding_bit_offset,
@@ -7976,6 +8245,10 @@ Diva<diva_type, payload_type>::Infix::SplitPrefixBits(uint32_t num_bits, uint32_
     if (num_trie_bits_ == 0) {  // No trie to split, so just sacrifice bits from the infix
         const uint32_t lb = lowbit_pos(infix_);
         res.emplace_back(num_split_bits <= 64 - lb ? (infix_ << num_split_bits) : (1UL << 63));
+        return std::move(res);
+    }
+    else if (num_split_bits == 0) {
+        res.emplace_back(*this);
         return std::move(res);
     }
     uint64_t current_prefix = 0;
@@ -8007,7 +8280,7 @@ Diva<diva_type, payload_type>::Infix::SplitPrefixBits(uint32_t num_bits, uint32_
         // Add `current_prefix` to results if needed
         if (depth > num_split_bits - 1 || (depth == num_split_bits - 1 
                                             && (!it.AtLeaf() && !it.AtPrefixKey(has_prefix_keys)))) {   // Take whole subtrie(s)
-            const uint32_t total_skips = __builtin_popcountll(children);
+            uint32_t total_skips = __builtin_popcountll(children);
             const uint32_t num_skips = (depth == num_split_bits - 1) ? 1 : 2;
             for (uint32_t skip_count = 0; skip_count < total_skips; skip_count += num_skips) {
                 // Update `current_prefix` if skipped a subtrie already
@@ -8018,8 +8291,13 @@ Diva<diva_type, payload_type>::Infix::SplitPrefixBits(uint32_t num_bits, uint32_
                 const uint32_t last_num_keys_read = it.num_keys_read_;
                 const uint32_t last_num_prefix_keys_read = it.num_prefix_keys_read_;
                 const uint32_t last_suffix_bit_pos = suffix_bit_pos;
-                if (it.AtPrefixKey(has_prefix_keys))
+                if (it.AtPrefixKey(has_prefix_keys)) {
                     it.Advance(has_prefix_keys);
+                    // Make sure to update `depth` and `children`, since we can't be over-skipping
+                    depth = it.depth_branch_.back().first;
+                    children = it.depth_branch_.back().second;
+                    total_skips = __builtin_popcountll(children);
+                }
                 for (uint32_t i = 0; i < std::min(num_skips, total_skips); i++)
                     it.SkipSubtree(has_prefix_keys);
 
@@ -8058,7 +8336,7 @@ Diva<diva_type, payload_type>::Infix::SplitPrefixBits(uint32_t num_bits, uint32_
                 const bool should_remove_trie = (new_infix.num_trie_bits_ == 1 && new_infix.num_suffixes_ == 1) 
                                                 && new_infix.trie_suffixes_[0] == (actual_suffix_len == 1 ? 0UL : 1UL);
                 if (!should_remove_trie) {
-                    if (new_infix.GetNumPrefixKeys() == 0) {                  // Switch trie encoding if possible 
+                    if (GetNumPrefixKeys() > 0 && new_infix.GetNumPrefixKeys() == 0) {  // Switch trie encoding if possible 
                         new_infix.SwitchTrieEncoding(false, slot_size,
                                 actual_suffix_len);
                     }
@@ -8142,6 +8420,8 @@ void Diva<diva_type, payload_type>::Infix::PrependPrefix(const InfiniteByteStrin
                                                          uint32_t prefix_len,
                                                          uint32_t infix_len,
                                                          uint32_t slot_size) {
+    if (prefix_len == 0)
+        return;
     const uint32_t old_actual_suffix_len = num_trie_bits_ > 0 ? GetActualSuffixLen(slot_size) : 0;
 
     // Create the InfiniteByteString that includes `infix_`
@@ -8183,8 +8463,9 @@ void Diva<diva_type, payload_type>::Infix::PrependPrefix(const InfiniteByteStrin
         const uint32_t new_suffix_len = prefix_len + suffix_len;
         uint8_t new_suffix_contents[suffix_len / 8 + 8];
         memset(new_suffix_contents, 0, suffix_len / 8 + 8);
+        const uint32_t actual_suffix_len = GetActualSuffixLen(slot_size);
         GetSuffixString(0, slot_size, new_suffix_contents, prefix_len,
-                GetActualSuffixLen(slot_size));
+                actual_suffix_len);
         for (uint32_t i = 0; i < prefix_len; i += std::min(64U, prefix_len)) {
             const uint32_t bits_to_copy = std::min(64U, prefix_len);
             const uint64_t data = __builtin_bswap64(trie_prefix.BitsAtBitLength(prefix_offset + i, bits_to_copy) 
@@ -8194,8 +8475,8 @@ void Diva<diva_type, payload_type>::Infix::PrependPrefix(const InfiniteByteStrin
         num_suffixes_ = 0;
         num_suffix_bits_ = 0;
         trie_suffixes_.clear();
-        const uint32_t added_bit_count = slot_size - 1 + (new_suffix_len > slot_size - 2 ? ((new_suffix_len - slot_size + 2) 
-                                                                                            / (slot_size - 1) + 1) * slot_size
+        const uint32_t added_bit_count = actual_suffix_len + (new_suffix_len >= actual_suffix_len - 1 ? ((new_suffix_len - actual_suffix_len + 1) 
+                                                                                                            / (slot_size - 1) + 1) * slot_size
                                                                                          : 0);
         if (num_suffix_bits_ + added_bit_count >= 64 * trie_suffixes_.size()) {
             const uint32_t old_size = trie_suffixes_.size();
@@ -8204,17 +8485,19 @@ void Diva<diva_type, payload_type>::Infix::PrependPrefix(const InfiniteByteStrin
             memset(trie_suffixes_.data() + old_size, 0, size_diff);
         }
         WriteSuffixToSuffixes({new_suffix_contents, new_suffix_len}, new_suffix_len, 0, 
-                              num_suffix_bits_, slot_size - 1, slot_size);
+                              num_suffix_bits_, actual_suffix_len, slot_size);
         num_suffix_bits_ += added_bit_count;
         num_suffixes_++;
     }
-    else 
+    else if (num_trie_bits_ > 0)
         PrependPrefixToTrie(trie_prefix, prefix_offset, prefix_len);
 
-    // Adjust suffix sizes if needed
-    const uint32_t new_actual_suffix_len = GetActualSuffixLen(slot_size);
-    if (old_actual_suffix_len > 0 && old_actual_suffix_len != new_actual_suffix_len)
-        AdjustActualSuffixLen(old_actual_suffix_len, new_actual_suffix_len, slot_size);
+    if (num_suffixes_ > 0) {
+        // Adjust suffix sizes if needed
+        const uint32_t new_actual_suffix_len = GetActualSuffixLen(slot_size);
+        if (old_actual_suffix_len > 0 && old_actual_suffix_len != new_actual_suffix_len)
+            AdjustActualSuffixLen(old_actual_suffix_len, new_actual_suffix_len, slot_size);
+    }
 }
 
 template <DivaType diva_type, PayloadType payload_type>
@@ -8238,11 +8521,11 @@ void Diva<diva_type, payload_type>::Infix::PrependPrefixToTrie(const InfiniteByt
         }
         prepend_start_pos += lowbit_bit_pos - 1;
         shift_bitmap_right(trie_.data(),
-                           prepend_start_pos, num_trie_bits_,
+                           prepend_start_pos, num_trie_bits_ - 1,
                            prefix_len);
         num_trie_bits_ += prefix_len;
         shift_bitmap_right(trie_.data(),
-                           0, num_trie_bits_,
+                           0, num_trie_bits_ - 1,
                            prefix_len);
         num_trie_bits_ += prefix_len;
         prepend_start_pos += prefix_len;
@@ -8271,12 +8554,12 @@ void Diva<diva_type, payload_type>::Infix::PrependPrefixToTrie(const InfiniteByt
 
         prepend_start_pos += counter - 1 - prefix_len;
         shift_bitmap_right(trie_.data(),
-                           prepend_start_pos, num_trie_bits_,
+                           prepend_start_pos, num_trie_bits_ - 1,
                            prefix_len);
         num_trie_bits_ += prefix_len;
 
         shift_bitmap_right(trie_.data(),
-                           0, num_trie_bits_,
+                           0, num_trie_bits_ - 1,
                            added_bit_count - prefix_len);
         prepend_start_pos += added_bit_count - prefix_len;
         num_trie_bits_ += added_bit_count - prefix_len;
@@ -8351,8 +8634,8 @@ void Diva<diva_type, payload_type>::Infix::SerializeToPtr(void *ptr,
 template <DivaType diva_type, PayloadType payload_type>
 void Diva<diva_type, payload_type>::Infix::DeserializeFromPtr(void *ptr,
                                                               uint32_t bit_pos,
-                                                              uint32_t slot_size) {
-    // TODO: This has concurrency issues with the modification it makes to ptr. Make it work without modifying ptr.
+                                                              uint32_t slot_size,
+                                                              uint32_t max_bit_pos) {
     uint64_t read_buf;
     uint32_t read_buf_filled_len = 0, read_bit_pos = bit_pos;
     infix_ = read_data_from_bitmap(ptr, read_bit_pos,
@@ -8368,20 +8651,28 @@ void Diva<diva_type, payload_type>::Infix::DeserializeFromPtr(void *ptr,
 
     bool has_prefix_keys = false;
     uint32_t trie_start;
+    const void *buf = ptr;
+    std::vector<uint64_t> buf_copy;
     if (infix_ != 1) {
         has_prefix_keys = second_slot & 1;
-        // Change bitmap to ease parsing
+        // Change a private copy of the bitmap to ease parsing. The trie group
+        // lies within its quotient's run, which ends at max_bit_pos.
+        buf_copy.resize((max_bit_pos - bit_pos + 63) / 64 + 1);
+        copy_bitmap_to_bitmap(ptr, bit_pos, buf_copy.data(), 0, max_bit_pos - bit_pos);
+        buf = buf_copy.data();
         second_slot <<= escape_sequence_cost;
-        write_bits_to_bitmap(ptr, bit_pos + slot_size, second_slot, slot_size);
-        trie_start = bit_pos + slot_size + escape_sequence_cost + 1;
+        write_bits_to_bitmap(buf_copy.data(), slot_size, second_slot, slot_size);
+        trie_start = slot_size + escape_sequence_cost + 1;
     }
     else {
-        has_prefix_keys = read_buf & 1;
+        has_prefix_keys = read_data_from_bitmap(ptr, read_bit_pos,
+            read_buf, read_buf_filled_len,
+            1);
         trie_start = bit_pos + 2 * slot_size + 1;
     }
 
     // Parse trie
-    TrieIterator it(ptr);
+    TrieIterator it(buf);
     it.bit_pos_ = trie_start;
     do {
         it.Advance(has_prefix_keys);
@@ -8390,22 +8681,17 @@ void Diva<diva_type, payload_type>::Infix::DeserializeFromPtr(void *ptr,
     // Setup infix
     num_prefix_keys_ = has_prefix_keys + it.num_prefix_keys_read_;
     num_trie_bits_ = it.bit_pos_ - trie_start;
-    trie_.resize((num_trie_bits_ + 63) / 64);
+    trie_.resize((num_trie_bits_ + 63) / 64 + 1);
     memset(trie_.data(), 0, trie_.size() * sizeof(trie_[0]));
-    copy_bitmap_to_bitmap(ptr, trie_start, trie_.data(), 0, num_trie_bits_);
+    copy_bitmap_to_bitmap(buf, trie_start, trie_.data(), 0, num_trie_bits_);
     num_suffixes_ = it.num_keys_read_;
-    num_suffix_bits_ = GetSuffixBitPos(reinterpret_cast<const uint64_t *>(ptr), num_suffixes_, 
+    num_suffix_bits_ = GetSuffixBitPos(reinterpret_cast<const uint64_t *>(buf), num_suffixes_,
                                        slot_size, GetActualSuffixLen(slot_size), it.bit_pos_) - it.bit_pos_;
-    trie_suffixes_.resize((num_suffix_bits_ + 63) / 64);
+    trie_suffixes_.resize((num_suffix_bits_ + 63) / 64 + 1);
     memset(trie_suffixes_.data(), 0, trie_suffixes_.size() * sizeof(trie_suffixes_[0]));
-    copy_bitmap_to_bitmap(ptr, it.bit_pos_,
+    copy_bitmap_to_bitmap(buf, it.bit_pos_,
                           trie_suffixes_.data(), 0,
                           num_suffix_bits_);
-
-    if (infix_ != 1) {  // Revert changes
-        write_bits_to_bitmap(ptr, bit_pos + slot_size,
-                second_slot_backup, slot_size);
-    }
 }
 
 

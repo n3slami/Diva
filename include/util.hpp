@@ -12,13 +12,6 @@
   ((nbits) == 64 ? 0xffffffffffffffff : MAX_VALUE(nbits))
 
 
-__attribute__((always_inline))
-static inline uint32_t fast_reduce(uint32_t hash, uint32_t n) {
-    // http://lemire.me/blog/2016/06/27/a-fast-alternative-to-the-modulo-reduction/
-    return (uint32_t) (((uint64_t) hash * n) >> 32);
-}
-
-
 /**
  * Returns the position of the k-th 1 in the 64-bit word x.
  * k is 0-based, so k=0 returns the position of the first 1.
@@ -441,8 +434,10 @@ inline void write_bits_to_bitmap(void *bitmap, uint32_t bitmap_pos,
     bitmap_words[bitmap_pos / 64] |= bits << (bitmap_pos % 64);
     const int32_t next_word_bit_count = std::max(static_cast<int32_t>(bitmap_pos) % 64 
                                             + static_cast<int32_t>(num_bits_to_copy) - 64, 0);
-    bitmap_words[bitmap_pos / 64 + 1] &= ~BITMASK(next_word_bit_count);
-    bitmap_words[bitmap_pos / 64 + 1] |= bits >> (num_bits_to_copy - next_word_bit_count);
+    if (next_word_bit_count > 0) {
+        bitmap_words[bitmap_pos / 64 + 1] &= ~BITMASK(next_word_bit_count);
+        bitmap_words[bitmap_pos / 64 + 1] |= bits >> (num_bits_to_copy - next_word_bit_count);
+    }
 }
 
 
@@ -461,7 +456,7 @@ inline void write_bits_from_string_to_bitmap(void *bitmap, uint32_t bitmap_pos,
         bitmap_pos -= bit_count_to_write;
         uint64_t data = 0;
         if (str) {
-            data = str_words[str_pos / 64];
+            memcpy(&data, str_words + str_pos / 64, std::min(bit_count_to_write + str_pos % 64 + 7, 64U) / 8);
             data = __builtin_bswap64(data) >> (8 * sizeof(data) - bit_count_to_write - str_pos % 64);
             data &= BITMASK(bit_count_to_write);
         }
@@ -536,7 +531,7 @@ __attribute__((always_inline))
 inline void write_varlen_counter_to_bitmap(uint64_t *bitmap, int32_t bitmap_pos, uint64_t counter, const uint32_t counter_fragment_len) {
     const uint64_t varlen_counter_encoding_base = 1UL << counter_fragment_len;
     uint32_t digit_count = 1;
-    for (uint64_t pw = varlen_counter_encoding_base; pw < counter; pw *= varlen_counter_encoding_base)
+    for (uint64_t pw = varlen_counter_encoding_base; pw <= counter; pw *= varlen_counter_encoding_base)
         digit_count++;
     uint32_t bit_pos = digit_count + 1;
     uint64_t counter_encoding = 1ULL << digit_count;
@@ -567,10 +562,10 @@ inline void cpu_pause() {
 
 __attribute__((always_inline))
 inline bool rwlock_trylock_read(std::atomic<lock_t>& lock) {
-    if ((lock.fetch_add(1, std::memory_order::memory_order_acquire) & rwlock_write_bit) == 0)
+    if ((lock.fetch_add(1, std::memory_order_acquire) & rwlock_write_bit) == 0)
         return true;
     else {
-        lock.fetch_sub(1, std::memory_order::memory_order_relaxed);
+        lock.fetch_sub(1, std::memory_order_relaxed);
         return false;
     }
 }
@@ -584,21 +579,21 @@ inline void rwlock_lock_read(std::atomic<lock_t>& lock) {
 #pragma nounroll
         do {
             cpu_pause();
-        } while (lock.load(std::memory_order::memory_order_acquire) & rwlock_write_bit);
+        } while (lock.load(std::memory_order_acquire) & rwlock_write_bit);
     } while (true);
 }
 
 __attribute__((always_inline))
 inline void rwlock_unlock_read(std::atomic<lock_t>& lock) {
-    lock.fetch_sub(1, std::memory_order::memory_order_release);
+    lock.fetch_sub(1, std::memory_order_release);
 }
 
 __attribute__((always_inline))
 inline bool rwlock_trylock_write(std::atomic<lock_t>& lock) {
-    lock_t v0 = lock.load(std::memory_order::memory_order_acquire);
+    lock_t v0 = lock.load(std::memory_order_acquire);
     if (v0 == rwlock_no_access && lock.compare_exchange_weak(v0, rwlock_write_bit,
-                                                             std::memory_order::memory_order_acquire,
-                                                             std::memory_order::memory_order_relaxed)) {
+                                                             std::memory_order_acquire,
+                                                             std::memory_order_relaxed)) {
         return true;
     }
     else {
@@ -615,13 +610,13 @@ inline void rwlock_lock_write(std::atomic<lock_t>& lock) {
 #pragma nounroll
         do {
             cpu_pause();
-        } while (lock.load(std::memory_order::memory_order_acquire));
+        } while (lock.load(std::memory_order_acquire));
     } while (true);
 }
 
 __attribute__((always_inline))
 inline void rwlock_unlock_write(std::atomic<lock_t>& lock) {
-    lock.fetch_sub(rwlock_write_bit, std::memory_order::memory_order_release);
+    lock.fetch_sub(rwlock_write_bit, std::memory_order_release);
 }
 
 

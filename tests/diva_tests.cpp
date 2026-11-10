@@ -11,6 +11,7 @@
 #include <fstream>
 #include <limits>
 #include <random>
+#include <set>
 #include <string_view>
 #include <thread>
 #include <x86intrin.h>
@@ -3750,6 +3751,442 @@ public:
     }
 
 
+    static void BinaryTrieBulkLoadStreamingSentinels() {
+        const uint32_t infix_size = 8;
+        const uint32_t seed = 1;
+        const float load_factor = 0.95;
+        const uint32_t n_keys = 3000;
+
+        // The first key (eight 0x00 bytes) equals the all-zero sentinel.
+        BinaryTrieDiva s(infix_size, seed, load_factor);
+        std::vector<std::string> keys;
+        keys.reserve(n_keys);
+        for (uint64_t i = 0; i < n_keys; ++i) {
+            const uint64_t encoded = to_big_endian_order(i);
+            keys.emplace_back(reinterpret_cast<const char *>(&encoded),
+                              sizeof(encoded));
+            s.BulkLoadStreaming(keys.back());
+        }
+        s.BulkLoadStreamingFinish();
+        for (const std::string& key : keys)
+            CHECK(s.PointQuery(key));
+    }
+
+
+    static void BinaryTrieBulkLoadStreamingAllZeroFirstKey() {
+        const uint32_t infix_size = 8;
+        const uint32_t seed = 1;
+        const float load_factor = 0.95;
+        const uint32_t n_keys = 3000;
+
+        // The first key is all 0x00 bytes and shorter than the longest key.
+        for (const uint32_t zero_len : {1U, 2U, 8U}) {
+            INFO("zero_len=" << zero_len);
+            BinaryTrieDiva s(infix_size, seed, load_factor);
+            std::vector<std::string> keys;
+            keys.reserve(n_keys + 1);
+            keys.emplace_back(zero_len, '\0');
+            for (uint32_t i = 0; i < n_keys; ++i) {
+                char buf[16];
+                snprintf(buf, sizeof(buf), "key%06u", i);
+                keys.emplace_back(buf);
+            }
+            for (const std::string& key : keys)
+                s.BulkLoadStreaming(key);
+            s.BulkLoadStreamingFinish();
+            for (const std::string& key : keys)
+                CHECK(s.PointQuery(key));
+        }
+    }
+
+
+    static void BinaryTrieAllZeroQueryBelowMinimum() {
+        const uint32_t infix_size = 8;
+        const uint32_t seed = 1;
+        const float load_factor = 0.95;
+        const uint32_t n_keys = 3000;
+        const std::string z0, z1(1, '\0'), z2(2, '\0'), z8(8, '\0');
+
+        // All-zero query keys shorter than the minimum boundary.
+        for (const bool zero_first_key : {false, true}) {
+            INFO("zero_first_key=" << zero_first_key);
+            BinaryTrieDiva s(infix_size, seed, load_factor);
+            if (zero_first_key)
+                s.BulkLoadStreaming(z2);
+            for (uint32_t i = 0; i < n_keys; ++i) {
+                char buf[16];
+                snprintf(buf, sizeof(buf), "key%06u", i);
+                s.BulkLoadStreaming(std::string_view(buf));
+            }
+            s.BulkLoadStreamingFinish();
+            s.PointQuery(z0);
+            s.PointQuery(z1);
+            s.PointQuery(z8);
+            CHECK(s.RangeQuery(z0, std::string_view("key000005")));
+            CHECK(s.RangeQuery(z1, std::string_view("key000005")));
+            CHECK(s.RangeQuery(z8, std::string_view("key000005")));
+            if (zero_first_key) {
+                CHECK(s.PointQuery(z2));
+                CHECK(s.RangeQuery(z0, z2));
+                CHECK(s.RangeQuery(z1, z2));
+            }
+        }
+    }
+
+
+    static void BinaryTrieBulkLoadStreamingBoundary() {
+        const uint32_t infix_size = 9;
+        const uint32_t seed = 1;
+        const float load_factor = 0.95;
+
+        // T = 1024: 1, T + 1 and 2T + 1 keys.
+        for (const uint32_t n_keys : {1U, 1025U, 2049U}) {
+            INFO("n_keys=" << n_keys);
+            BinaryTrieDiva s(infix_size, seed, load_factor);
+            std::vector<std::string> keys;
+            keys.reserve(n_keys);
+            for (uint64_t i = 0; i < n_keys; ++i) {
+                const uint64_t encoded = to_big_endian_order(i + 1);
+                keys.emplace_back(reinterpret_cast<const char *>(&encoded),
+                                  sizeof(encoded));
+                s.BulkLoadStreaming(keys.back());
+            }
+            s.BulkLoadStreamingFinish();
+            for (const std::string& key : keys)
+                CHECK(s.PointQuery(key));
+        }
+    }
+
+
+    static std::string HexString(const std::string& str) {
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string res;
+        res.reserve(2 * str.size());
+        for (unsigned char c : str) {
+            res.push_back(kHex[c >> 4]);
+            res.push_back(kHex[c & 0x0F]);
+        }
+        return res;
+    }
+
+
+    static bool KnownPrefixLessOrEqual(const std::string& lhs,
+                                       const uint32_t lhs_bits,
+                                       const std::string& rhs,
+                                       const uint32_t rhs_bits) {
+        const uint32_t common_bits = std::min(lhs_bits, rhs_bits);
+        const uint32_t full_bytes = common_bits / 8;
+        if (full_bytes > 0) {
+            const int cmp = memcmp(lhs.data(), rhs.data(), full_bytes);
+            if (cmp != 0)
+                return cmp < 0;
+        }
+        const uint32_t partial_bits = common_bits % 8;
+        if (partial_bits != 0) {
+            const uint8_t mask = BITMASK(partial_bits) << (8 - partial_bits);
+            const uint8_t lhs_byte = static_cast<uint8_t>(lhs[full_bytes]) & mask;
+            const uint8_t rhs_byte = static_cast<uint8_t>(rhs[full_bytes]) & mask;
+            if (lhs_byte != rhs_byte)
+                return lhs_byte < rhs_byte;
+        }
+        return lhs_bits <= rhs_bits;
+    }
+
+
+    static bool KnownPrefixNotBefore(const std::string& prev,
+                                     const uint32_t prev_bits,
+                                     const std::string& cur,
+                                     const uint32_t cur_bits) {
+        // Only a differing known bit can show `cur` before `prev`.
+        const uint32_t common_bits = std::min(prev_bits, cur_bits);
+        return KnownPrefixLessOrEqual(prev, common_bits, cur, common_bits);
+    }
+
+
+    static int CompareKnownPrefixToKey(const std::string& prefix,
+                                       const uint32_t known_bits,
+                                       const std::string& key) {
+        const uint32_t full_bytes = std::min<uint32_t>(known_bits / 8, key.size());
+        if (full_bytes > 0) {
+            const int cmp = memcmp(prefix.data(), key.data(), full_bytes);
+            if (cmp != 0)
+                return cmp;
+        }
+
+        if (known_bits / 8 >= key.size()) {
+            if (known_bits == 8 * key.size())
+                return 0;
+            return 1;
+        }
+
+        const uint32_t partial_bits = known_bits % 8;
+        if (partial_bits == 0)
+            return known_bits == 8 * key.size() ? 0 : -1;
+
+        const uint8_t mask = BITMASK(partial_bits) << (8 - partial_bits);
+        const uint8_t lhs_byte = static_cast<uint8_t>(prefix[full_bytes]) & mask;
+        const uint8_t rhs_byte = static_cast<uint8_t>(key[full_bytes]) & mask;
+        if (lhs_byte != rhs_byte)
+            return static_cast<int>(lhs_byte) - static_cast<int>(rhs_byte);
+
+        return -1;
+    }
+
+
+    static bool KnownLowerBoundCanPrecedeKey(const std::string& lower_bound,
+                                             const uint32_t known_bits,
+                                             const std::string& key) {
+        if (known_bits > 8 * lower_bound.size())
+            return false;
+        return CompareKnownPrefixToKey(lower_bound, known_bits, key) <= 0;
+    }
+
+
+    static uint32_t CountBinaryTrieSlots(BinaryTrieDiva& s) {
+        const bool check_it_write = false;
+        const bool check_it_unlock = true;
+        uint32_t trie_slot_count = 0;
+
+        const uint8_t *tree_key;
+        uint32_t tree_key_len, dummy;
+        typename BinaryTrieDiva::InfixStore *store;
+        wormhole_iter *it = wh_iter_create(s.better_tree_);
+        wh_iter_seek(it, nullptr, 0, check_it_write);
+        while (wh_iter_valid(it)) {
+            wh_iter_peek_ref(it, reinterpret_cast<const void **>(&tree_key), &tree_key_len,
+                             reinterpret_cast<void **>(&store), &dummy);
+            if (store != nullptr) {
+                const uint64_t *occupieds = store->ptr + BinaryTrieDiva::num_metadata_offset_words;
+                for (uint32_t implicit_part = 0;
+                     implicit_part < BinaryTrieDiva::infix_store_target_size;
+                     implicit_part++) {
+                    if (!get_bitmap_bit(occupieds, implicit_part))
+                        continue;
+                    const uint32_t rank = s.RankOccupieds(*store, implicit_part);
+                    const int32_t runend_pos = s.SelectRunends(*store, rank);
+                    const int32_t runstart_pos =
+                        std::max(rank ? static_cast<int32_t>(s.SelectRunends(*store, rank - 1)) : -1,
+                                 static_cast<int32_t>(s.FindEmptySlotBefore(*store, runend_pos))) + 1;
+                    for (int32_t pos = runstart_pos; pos <= runend_pos; pos++) {
+                        if (s.SlotHasTrie(*store, pos, runend_pos))
+                            trie_slot_count++;
+                    }
+                }
+            }
+            wh_iter_skip1(it, check_it_write, check_it_unlock);
+        }
+        wh_iter_destroy(it, check_it_write);
+
+        return trie_slot_count;
+    }
+
+
+    static std::vector<std::string> RandomNonZeroByteKeys(std::mt19937_64& rng,
+                                                          const uint32_t n_keys) {
+        // Few distinct bytes, so keys share prefixes and collide in infixes.
+        std::set<std::string> keys;
+        while (keys.size() < n_keys) {
+            std::string key(1 + rng() % 12, '\0');
+            for (char& c : key)
+                c = static_cast<char>(1 + rng() % (rng() % 4 == 0 ? 255 : 3));
+            keys.insert(key);
+        }
+        return {keys.begin(), keys.end()};
+    }
+
+
+    static void BinaryTrieBulkLoadIteratorOrder() {
+        const uint32_t infix_size = 5;
+        const uint32_t seed = 1;
+        const float load_factor = 0.95;
+        const uint32_t infix_store_target_size =
+            BinaryTrieDiva::infix_store_target_size;
+        const uint32_t n_keys = 100 * infix_store_target_size;
+
+        auto check_iterator_order = [&](BinaryTrieDiva& s,
+                                        const std::vector<std::string>& string_keys) {
+            REQUIRE_GT(CountBinaryTrieSlots(s), 0);
+
+            std::string prev_lower_bound;
+            uint32_t prev_bits = 0;
+            uint32_t ind = 0;
+            for (auto it = s.GetIterator(string_keys[0]); it.IsValid(); ++it, ++ind) {
+                REQUIRE_LT(ind, n_keys);
+                auto [lower_bound, known_bits] = *it;
+                INFO("ind=", ind, " known_bits=", known_bits,
+                     " lower_bound=", HexString(lower_bound),
+                     " key=", HexString(string_keys[ind]),
+                     " prev_bits=", prev_bits,
+                     " prev_lower_bound=", HexString(prev_lower_bound));
+                REQUIRE(KnownLowerBoundCanPrecedeKey(lower_bound, known_bits,
+                                                     string_keys[ind]));
+                if (ind > 0) {
+                    REQUIRE(KnownPrefixNotBefore(prev_lower_bound, prev_bits,
+                                                 lower_bound, known_bits));
+                }
+                prev_lower_bound = std::move(lower_bound);
+                prev_bits = known_bits;
+            }
+            REQUIRE_EQ(ind, string_keys.size());
+        };
+
+        auto check_all_build_paths = [&](const std::vector<std::string>& string_keys) {
+            SUBCASE("bulk load") {
+                BinaryTrieDiva s(infix_size, string_keys.begin(), string_keys.end(),
+                                 seed, load_factor);
+                check_iterator_order(s, string_keys);
+            }
+
+            SUBCASE("streaming") {
+                BinaryTrieDiva s(infix_size, seed, load_factor);
+                for (const auto& key : string_keys)
+                    s.BulkLoadStreaming(key);
+                s.BulkLoadStreamingFinish();
+                check_iterator_order(s, string_keys);
+            }
+
+            SUBCASE("serialized streaming") {
+                BinaryTrieDiva s(infix_size, seed, load_factor);
+                for (const auto& key : string_keys)
+                    s.BulkLoadStreaming(key);
+                s.BulkLoadStreamingFinish();
+
+                std::vector<char> serialized(s.Size());
+                const uint32_t serialized_size = s.Serialize(serialized.data());
+                REQUIRE_EQ(serialized_size, serialized.size());
+
+                BinaryTrieDiva deserialized_s(serialized.data());
+                check_iterator_order(deserialized_s, string_keys);
+            }
+        };
+
+        SUBCASE("fixed length") {
+            const uint32_t rng_seed = 2;
+            std::mt19937_64 rng(rng_seed);
+            std::vector<uint64_t> keys;
+            keys.reserve(n_keys);
+            for (uint32_t i = 0; i < n_keys; i++)
+                keys.push_back(rng());
+            std::sort(keys.begin(), keys.end());
+
+            std::vector<std::string> string_keys;
+            string_keys.reserve(n_keys);
+            for (uint32_t i = 0; i < n_keys; i++) {
+                const uint64_t value = to_big_endian_order(keys[i]);
+                string_keys.emplace_back(reinterpret_cast<const char *>(&value), 8);
+            }
+            check_all_build_paths(string_keys);
+        }
+
+        SUBCASE("variable length") {
+            const uint32_t rng_seed = 2;
+            std::mt19937_64 rng(rng_seed);
+            std::string valid_ascii_characters = "";
+            for (char c = 'A'; c <= 'Z'; c++)
+                valid_ascii_characters += c;
+            for (char c = 'a'; c <= 'z'; c++)
+                valid_ascii_characters += c;
+            for (char c = '0'; c <= '9'; c++)
+                valid_ascii_characters += c;
+
+            std::vector<std::string> string_keys;
+            string_keys.reserve(n_keys);
+            for (uint32_t i = 0; i < n_keys; i++) {
+                string_keys.push_back("");
+                const uint32_t current_key_length = 6 + rng() % 3;
+                for (uint32_t j = 0; j < current_key_length; j++)
+                    string_keys.back() += valid_ascii_characters[rng() % valid_ascii_characters.size()];
+            }
+            std::sort(string_keys.begin(), string_keys.end());
+            check_all_build_paths(string_keys);
+        }
+    }
+
+
+    static void BinaryTrieIteratorFirstEntryBoundsSeekTarget() {
+        const uint32_t seed = 1;
+        const float load_factor = 0.95;
+        std::mt19937_64 rng(3);
+        for (const uint32_t infix_size : {3U, 5U, 10U}) {
+            const std::vector<std::string> keys = RandomNonZeroByteKeys(rng, 5000);
+            BinaryTrieDiva built(infix_size, seed, load_factor);
+            for (const auto& key : keys)
+                built.BulkLoadStreaming(key);
+            built.BulkLoadStreamingFinish();
+            REQUIRE_GT(CountBinaryTrieSlots(built), 0);
+            std::vector<char> serialized(built.Size());
+            built.Serialize(serialized.data());
+            BinaryTrieDiva s(serialized.data());
+
+            std::vector<std::string> targets;
+            for (uint32_t i = 0; i < 3000; i++) {
+                const std::string& key = keys[rng() % keys.size()];
+                switch (rng() % 4) {
+                    case 0: targets.push_back(key); break;
+                    case 1: targets.push_back(key.substr(0, 1 + rng() % key.size())); break;
+                    case 2: targets.push_back(key + static_cast<char>(1 + rng() % 255)); break;
+                    default: targets.push_back(RandomNonZeroByteKeys(rng, 1)[0]); break;
+                }
+            }
+            targets.push_back(keys.back() + "\xff");
+            for (const std::string& target : targets) {
+                const auto first = std::lower_bound(keys.begin(), keys.end(), target);
+                auto it = s.GetIterator(target, std::string_view());
+                INFO("infix_size=", infix_size, " target=", HexString(target));
+                if (!it.IsValid()) {
+                    REQUIRE(first == keys.end());
+                    continue;
+                }
+                if (first == keys.end())
+                    continue;
+                auto [lower_bound, known_bits] = *it;
+                INFO("lower_bound=", HexString(lower_bound), " known_bits=", known_bits,
+                     " first=", HexString(*first));
+                // Bits past the end of a shorter key are its zero padding.
+                while (known_bits > 0 &&
+                       !((static_cast<uint8_t>(lower_bound[(known_bits - 1) / 8]) >>
+                          (7 - (known_bits - 1) % 8)) & 1))
+                    known_bits--;
+                REQUIRE(KnownLowerBoundCanPrecedeKey(lower_bound, known_bits, *first));
+            }
+        }
+    }
+
+
+    static void BinaryTrieConcurrentQueries() {
+        const uint32_t infix_size = 5;
+        const uint32_t seed = 1;
+        const float load_factor = 0.95;
+        std::mt19937_64 rng(4);
+        const std::vector<std::string> keys = RandomNonZeroByteKeys(rng, 20000);
+        BinaryTrieDiva built(infix_size, seed, load_factor);
+        for (const auto& key : keys)
+            built.BulkLoadStreaming(key);
+        built.BulkLoadStreamingFinish();
+        REQUIRE_GT(CountBinaryTrieSlots(built), 0);
+        std::vector<char> serialized(built.Size());
+        built.Serialize(serialized.data());
+        BinaryTrieDiva s(serialized.data());
+
+        std::atomic<uint32_t> false_negatives = 0;
+        std::vector<std::thread> threads;
+        for (uint32_t t = 0; t < 8; t++) {
+            threads.emplace_back([&, t] {
+                for (uint32_t round = 0; round < 3; round++) {
+                    for (uint32_t i = t; i < keys.size(); i++) {
+                        const std::string_view key(keys[i]);
+                        if (!s.PointQuery(key) || !s.RangeQuery(key, key))
+                            false_negatives++;
+                    }
+                }
+            });
+        }
+        for (auto& thread : threads)
+            thread.join();
+        REQUIRE_EQ(false_negatives.load(), 0);
+    }
+
+
     static void BinaryTrieInsert() {
         const uint32_t infix_size = 5;
         const uint32_t seed = 1;
@@ -3953,6 +4390,95 @@ public:
             const uint8_t query_r_key[4] = {0b00110001, 0b01011010, 0b01111111, 0b11111111};
             REQUIRE_FALSE(s.RangeQuery(query_l_key, sizeof(query_l_key),
                                        query_r_key, sizeof(query_r_key)));
+        }
+    }
+
+
+    // Minimal key sets for which RangeQuery returned a false negative (hex).
+    static void BinaryTrieRangeQueryRegressions() {
+        struct Case {
+            const char *description;
+            uint32_t infix_size;
+            uint32_t seed;
+            std::vector<const char *> keys;  // sorted, unique
+            const char *l;
+            const char *r;
+        };
+        const std::vector<Case> cases = {
+            {"scan of l's run must include the run's last slot", 12, 22,
+                 {"8c9dd316abba20c72df8ac072de089e15b86012682a81331",
+                  "bcd4d68c577d87b3cb31c4e5f4f06b62dd2f26a09f6925",
+                  "e2ed40d279e1ec09568bdc444b513e9d99b4fbbace9b"},
+                 "bcd4d68c577d87b3cb31c4e5f4f06b",
+                 "e2ed40d279e1ec09568bdc444b513e9d99b4fbb9ce9b"},
+            {"-inf / +inf stand-in bounds must use a length in bits", 3, 21,
+                 {"616161",
+                  "6161616262616161",
+                  "616161626261626162626161",
+                  "626262616162616162626161626161"},
+                 "6161616162626161616162626262",
+                 "61626261616261"},
+            {"r's zero padding must not override a decided comparison", 3, 42,
+                 {"61616161",
+                  "61616261616162616162",
+                  "61616261626162626261616161626261",
+                  "616261616161616161"},
+                 "6161616262616261616161616262",
+                 "61616262"},
+            {"infix strictly below r's must be a positive without its trie", 8, 9,
+                 {"6b657930303138363635353038",
+                  "6b657930303230333034353131",
+                  "6b657930303230363433363139",
+                  "6b657930303939303839303436"},
+                 "6b6579303032",
+                 "6b6579303032303931303539"},
+            {"infix strictly above l's must be a positive without its trie", 3, 21,
+                 {"6161",
+                  "616161",
+                  "616162626262626262",
+                  "626262616162616162626161626161"},
+                 "616147",
+                 "6161d1"},
+            {"second path must not re-compare the divergence node's edge", 12, 29,
+                 {"0000030000011939",
+                  "00000400000079d6",
+                  "00000400000132a3",
+                  "00000e0000016c5c"},
+                 "000004000000cb46",
+                 "0000040000017f15"},
+            {"second path must not re-compare the divergence node's edge (2)", 8, 43,
+                 {"0000000000e700f3",
+                  "00000002a03a48a4",
+                  "00000010afe6736d",
+                  "0000019904bdb0b1",
+                  "000002e83310f4cb",
+                  "08f6cdc04518e0d7"},
+                 "0000000fafe6736d",
+                 "00000010afe6736d"},
+            {"second path must start its edge at the divergence node", 3, 45,
+                 {"6b657930303635313236363631",
+                  "6b657930303635313535393438",
+                  "6b657930303635323530343934",
+                  "6b657930303635323733383435",
+                  "6b657930303635373233343036",
+                  "6b657930303635373534363031",
+                  "6b657930303733303132373632"},
+                 "6b657930303635333136343133",
+                 "6b657930303635373635323632"},
+        };
+        const auto from_hex = [](const char *hex) {
+            std::string res;
+            for (const char *p = hex; p[0] != '\0' && p[1] != '\0'; p += 2)
+                res.push_back(static_cast<char>(std::stoi(std::string(p, 2), nullptr, 16)));
+            return res;
+        };
+        for (const Case& c : cases) {
+            INFO(c.description);
+            BinaryTrieDiva s(c.infix_size, c.seed, 0.95f);
+            for (const char *key : c.keys)
+                s.BulkLoadStreaming(from_hex(key));
+            s.BulkLoadStreamingFinish();
+            CHECK(s.RangeQuery(from_hex(c.l), from_hex(c.r)));
         }
     }
 
@@ -4563,6 +5089,22 @@ TEST_SUITE("binary trie") {
     TEST_CASE("bulk load") {
         DivaTests::BinaryTrieBulkLoad();
         DivaTests::BinaryTrieBulkLoadStreaming();
+        DivaTests::BinaryTrieBulkLoadStreamingSentinels();
+        DivaTests::BinaryTrieBulkLoadStreamingAllZeroFirstKey();
+        DivaTests::BinaryTrieAllZeroQueryBelowMinimum();
+        DivaTests::BinaryTrieBulkLoadStreamingBoundary();
+    }
+
+    TEST_CASE("bulk load iterator order") {
+        DivaTests::BinaryTrieBulkLoadIteratorOrder();
+    }
+
+    TEST_CASE("iterator first entry bounds seek target") {
+        DivaTests::BinaryTrieIteratorFirstEntryBoundsSeekTarget();
+    }
+
+    TEST_CASE("concurrent queries") {
+        DivaTests::BinaryTrieConcurrentQueries();
     }
 
     TEST_CASE("insert") {
@@ -4575,6 +5117,7 @@ TEST_SUITE("binary trie") {
 
     TEST_CASE("range query") {
         DivaTests::BinaryTrieRangeQuery();
+        DivaTests::BinaryTrieRangeQueryRegressions();
     }
 
     TEST_CASE("delete") {
