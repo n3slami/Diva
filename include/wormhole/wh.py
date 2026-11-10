@@ -5,6 +5,9 @@
 #
 # All rights reserved. No warranty, explicit or implicit, provided.
 #
+# SPDX-License-Identifier: MIT
+# See the LICENSE file in this directory.
+#
 
 import msgpack
 from ctypes import *   # CDLL and c_xxx types

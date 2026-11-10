@@ -119,6 +119,21 @@ using command-line options. For more information, run
 python3 ../<project-root>/bench/scripts/plot.py -h
 ```
 
+# License
+Diva is distributed under the [MIT License](LICENSE). This includes the
+bundled [Wormhole](https://github.com/wuxb45/wormhole) index in
+`include/wormhole`, which its author dual-licenses under `GPL-3.0-only OR MIT`
+and which Diva redistributes under the MIT option (see
+`include/wormhole/LICENSE` and `include/wormhole/README.md`), as well as the
+Mehlhorn entropy encoder in `include/mehlhorn_encoder.hpp`.
+
+The only exception is the benchmark scaffolding in `bench`, which is derived
+from the [Grafite](https://github.com/marcocosta97/grafite) benchmarks and is
+distributed under the GNU General Public License, version 3 or later, as noted
+in the headers of the affected files. The baselines under `bench/include` are
+separate projects with their own licenses. None of this code is needed to use
+Diva as a library.
+
 # Citation
 Please use the following BibTeX entry to cite our paper presenting Diva:
 ```{bibtex}

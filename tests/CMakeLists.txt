@@ -34,4 +34,9 @@ add_executable(DivaTests ./diva_tests.cpp)
 target_link_libraries(DivaTests DivaLib doctest cista)
 add_test(NAME test_diva COMMAND DivaTests)
 
+add_executable(MehlhornEncoderTests ./mehlhorn_encoder_tests.cpp)
+target_include_directories(MehlhornEncoderTests PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(MehlhornEncoderTests doctest)
+add_test(NAME test_mehlhorn_encoder COMMAND MehlhornEncoderTests)
+
 

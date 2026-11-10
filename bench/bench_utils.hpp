@@ -40,6 +40,7 @@
 #include <tuple>
 
 #include "../include/diva.hpp"
+#include "../include/mehlhorn_encoder.hpp"
 
 /**
  * This file contains some utility functions and data structures used in the benchmarks.
@@ -216,75 +217,11 @@ inline std::set<ByteString> read_data_binary(const std::string& filename) {
     return data;
 }
 
-template <typename T>
-constexpr T ipow(T num, uint32_t pow) {
-    return (pow >= sizeof(uint32_t) * 8) ? 0 :
-        pow == 0 ? 1 : num * ipow(num, pow - 1);
-}
+// The Mehlhorn entropy encoder used to compress string datasets lives in
+// `include/mehlhorn_encoder.hpp` and is distributed under the MIT License,
+// separately from the GPL-licensed benchmark scaffolding in this file. What
+// follows is only the benchmark-side glue around it.
 #define MB_ORDER 2
-constexpr uint64_t byte_range = 256;
-static uint32_t *freq;
-static uint32_t *mb_code;
-static uint8_t *mb_len;
-
-static void recurse_mb_encoding(uint32_t *specific_freq, uint32_t *specific_mb_code, uint8_t *specific_mb_len,
-                                const std::vector<uint8_t>& context, uint32_t l, uint32_t r) {
-    uint32_t non_zero = 0, total_freq = 0;
-    for (uint32_t i = l; i < r; i++) {
-        non_zero += specific_freq[i] > 0;
-        total_freq += specific_freq[i];
-    }
-    if (non_zero <= 1)
-        return;
-    uint32_t running_sum = 0, running_non_zero = 0, mid;
-    for (mid = l; mid < r; mid++) {
-        running_sum += specific_freq[mid];
-        running_non_zero += specific_freq[mid] > 0;
-        if (running_sum > total_freq / 2) {
-            mid += running_non_zero == 1;
-            break;
-        }
-    }
-    for (uint32_t i = l; i < r; i++) {
-        if (specific_freq[i] > 0) {
-            specific_mb_code[i] = (specific_mb_code[i] << 1) | static_cast<uint32_t>(i >= mid);
-            specific_mb_len[i]++;
-        }
-    }
-    recurse_mb_encoding(specific_freq, specific_mb_code, specific_mb_len, context, l, mid);
-    recurse_mb_encoding(specific_freq, specific_mb_code, specific_mb_len, context, mid, r);
-}
-
-static void compute_mb_encoding() {
-    const uint64_t num_entries = ipow(byte_range, MB_ORDER + 1);
-    mb_code = new uint32_t[num_entries];
-    mb_len = new uint8_t[num_entries];
-    memset(mb_code, 0, sizeof(mb_code[0]) * num_entries);
-    memset(mb_len, 0, sizeof(mb_len[0]) * num_entries);
-
-    std::vector<uint8_t> context(MB_ORDER, 0);
-    while (true) {
-      uint64_t specific_offset = 0, offset_pw = byte_range;
-      for (const auto symbol : context) {
-        specific_offset += offset_pw * symbol;
-        offset_pw *= byte_range;
-      }
-      recurse_mb_encoding(freq + specific_offset, 
-                          mb_code + specific_offset,
-                          mb_len + specific_offset,
-                          context, 0, byte_range);
-
-      if (MB_ORDER == 0) 
-        break;
-      int32_t i = -1;
-      do {
-        i++;
-        context[i] = (context[i] + 1) % byte_range;
-      } while (i < context.size() - 1 && context[i] == 0);
-      if (i == context.size() - 1 && context[i] == 0)
-        break;
-    }
-}
 
 static std::vector<ByteString> compress_data(std::vector<std::string> data) {
     std::cout <<  "INFO: Mehlhorn's bisection order: " << MB_ORDER << std::endl;
@@ -296,67 +233,26 @@ static std::vector<ByteString> compress_data(std::vector<std::string> data) {
       std::cout << "INFO: Dataset size: " << dataset_size << std::endl;
     }
 
-    const uint64_t num_entries = ipow(byte_range, MB_ORDER + 1);
-    freq = new uint32_t[num_entries];
-    memset(freq, 0, sizeof(freq[0]) * num_entries);
+    diva::MehlhornEncoder<MB_ORDER> encoder;
     auto freq_count_timer = timer::now();
-    for (const auto& s : data) { 
-        uint8_t bytes[MB_ORDER + 1];
-        memset(bytes, 0, sizeof(bytes));
-        uint32_t bytes_ind = 0;
-        for (uint32_t i = 0; i < s.size(); i++) {
-            bytes[bytes_ind++] = s[i];
-            bytes_ind %= (MB_ORDER + 1);
-
-            uint64_t specific_freq_offset = 0, offset_pw = 1;
-            for (int32_t j = MB_ORDER; j >= 0; j--) {
-              specific_freq_offset += offset_pw * bytes[(bytes_ind + j) % (MB_ORDER + 1)];
-              offset_pw *= byte_range;
-            }
-            freq[specific_freq_offset]++;
-        }
-    }
+    for (const auto& s : data)
+        encoder.observe(s);
     std::cout << "INFO: Time to compute byte frequencies: " << std::chrono::duration_cast<std::chrono::nanoseconds>(timer::now() - freq_count_timer).count() << std::endl;
 
     auto encoding_tree_timer = timer::now();
-    compute_mb_encoding();
+    encoder.build();
     std::cout << "INFO: Time to compute encoding trees: " << std::chrono::duration_cast<std::chrono::nanoseconds>(timer::now() - encoding_tree_timer).count() << std::endl;
 
     std::vector<ByteString> res;
+    std::vector<uint8_t> compressed_key;
     uint64_t compressed_size = 0;
     for (uint32_t i = 0; i < data.size(); i++) {
         if (i < data.size() - 1 && std::mismatch(data[i].begin(), data[i].end(), data[i + 1].begin()).first == data[i].end())
             continue;
-        const auto& s = data[i];
-        uint8_t bytes[MB_ORDER + 1], compressed_key[1024];
-        uint32_t bytes_ind = 0;
-        memset(bytes, 0, sizeof(bytes));
-        memset(compressed_key, 0, sizeof(compressed_key));
-        uint64_t buf = 0, buf_filled_bits = 0, ind = 0;
-        for (uint32_t j = 0; j < s.size(); j++) {
-            bytes[bytes_ind++] = s[j];
-            bytes_ind %= (MB_ORDER + 1);
-
-            uint64_t specific_code_offset = 0, offset_pw = 1;
-            for (int32_t j = MB_ORDER; j >= 0; j--) {
-              specific_code_offset += offset_pw * bytes[(bytes_ind + j) % (MB_ORDER + 1)];
-              offset_pw *= byte_range;
-            }
-            const uint64_t code_frag = mb_code[specific_code_offset];
-            const uint64_t code_frag_len = mb_len[specific_code_offset];
-
-            buf |= code_frag << (64 - buf_filled_bits - code_frag_len);
-            buf_filled_bits += code_frag_len;
-            while (buf_filled_bits >= 8) {
-                compressed_key[ind++] = static_cast<uint8_t>((buf >> (64 - 8)) & 0xFF);
-                buf <<= 8;
-                buf_filled_bits -= 8;
-            }
-        }
-        if (buf_filled_bits > 0)
-            compressed_key[ind++] = static_cast<uint8_t>((buf >> (64 - 8)) & 0xFF);
-        res.emplace_back(compressed_key, ind);
-        compressed_size += ind;
+        compressed_key.clear();
+        encoder.encode(data[i], compressed_key);
+        res.emplace_back(compressed_key.data(), compressed_key.size());
+        compressed_size += compressed_key.size();
     }
     std::cout << "INFO: Compressed dataset size: " << compressed_size << std::endl;
     return res;

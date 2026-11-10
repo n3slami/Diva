@@ -2,6 +2,9 @@
  * Copyright (c) 2016--2021  Wu, Xingbo <wuxb45@gmail.com>
  *
  * All rights reserved. No warranty, explicit or implicit, provided.
+ *
+ * SPDX-License-Identifier: MIT
+ * See the LICENSE file in this directory.
  */
 #include <x86intrin.h>
 
